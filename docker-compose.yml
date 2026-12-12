@@ -1,0 +1,11 @@
+services:
+  shielddns:
+    build: .
+    container_name: shielddns
+    restart: unless-stopped
+    ports:
+      - "53:53/udp"
+      - "53:53/tcp"
+      - "3080:3080/tcp"
+    volumes:
+      - ./data:/etc/shielddns

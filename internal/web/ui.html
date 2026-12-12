@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ShieldDNS — Network Privacy & Threat Firewall</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --surface: #0f172a;
+      --surface-2: #162038;
+      --border: #1e293b;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --red: #ef4444;
+      --amber: #f59e0b;
+      --purple: #a855f7;
+      --radius: 12px;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: var(--font); background: var(--bg); color: var(--text); font-size: 14px; }
+    .topbar {
+      position: sticky; top: 0; z-index: 30;
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+      padding: 12px 24px; background: rgba(7,11,20,0.9); backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 1.08rem; letter-spacing: -0.02em; }
+    .shield-icon {
+      width: 30px; height: 30px; border-radius: 8px; background: linear-gradient(135deg, #0ea5e9, #6366f1);
+      display: inline-flex; align-items: center; justify-content: center; font-weight: 900; color: #fff;
+    }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--surface-2); border: 1px solid var(--border); }
+    .pill.ok { color: var(--green); border-color: rgba(34,197,94,0.35); }
+    .pill.warn { color: var(--amber); border-color: rgba(245,158,11,0.4); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+    .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    button, select, input {
+      font: inherit; color: var(--text); background: var(--surface-2);
+      border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px;
+    }
+    button { cursor: pointer; font-weight: 600; transition: border-color .15s, background .15s; }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: #0284c7; border-color: #0284c7; color: #fff; }
+    button.danger { background: rgba(239,68,68,0.14); border-color: rgba(239,68,68,0.4); color: #fca5a5; }
+    button.sm { padding: 4px 8px; font-size: 12px; }
+    .tabs {
+      display: flex; gap: 4px; padding: 10px 24px 0; border-bottom: 1px solid var(--border);
+      background: var(--surface); overflow-x: auto;
+    }
+    .tab {
+      background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+      padding: 10px 14px; color: var(--muted); font-weight: 600; white-space: nowrap;
+    }
+    .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+    .container { max-width: 1320px; margin: 0 auto; padding: 22px 24px 56px; }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 18px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; margin-bottom: 18px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; }
+    .card h3 { margin: 0 0 12px; font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+    .kpi-val { font-size: 28px; font-weight: 800; letter-spacing: -0.03em; margin: 4px 0; }
+    .kpi-sub { font-size: 12px; color: var(--muted); }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 9px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+    th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+    .mono { font-family: var(--mono); font-size: 12px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; text-transform: uppercase; }
+    .b-allowed { background: rgba(34,197,94,0.14); color: #86efac; }
+    .b-cached, .b-stale_cached { background: rgba(56,189,248,0.14); color: #7dd3fc; }
+    .b-blocked { background: rgba(239,68,68,0.16); color: #fca5a5; }
+    .b-rewritten { background: rgba(168,85,247,0.16); color: #d8b4fe; }
+    .b-threat_blocked, .b-cname_cloaked, .b-rebind_blocked, .b-rate_limited { background: rgba(245,158,11,0.18); color: #fcd34d; }
+    .b-threat_alert, .b-error { background: rgba(244,63,94,0.2); color: #fda4af; }
+    .svc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 10px; }
+    .svc-card {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 11px 13px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2);
+    }
+    .svc-card.is-blocked { border-color: rgba(239,68,68,0.55); background: rgba(239,68,68,0.08); }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+    .row input { flex: 1; min-width: 180px; }
+    .chart-box { width: 100%; height: 150px; }
+    .toggle-row { display: flex; align-items: center; justify-content: space-between; padding: 12px 0; border-bottom: 1px solid var(--border); }
+    .toggle-row:last-child { border-bottom: 0; }
+    pre.trace { background: #050811; border: 1px solid var(--border); border-radius: 10px; padding: 14px; overflow-x: auto; font-family: var(--mono); font-size: 12.5px; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="shield-icon">S</span>
+      <span>ShieldDNS</span>
+      <span id="status-pill" class="pill ok"><span class="dot"></span><span id="status-text">Protection Active</span></span>
+    </div>
+    <div class="actions">
+      <button id="btn-pause" type="button">Pause 5m</button>
+      <button id="btn-flush" type="button">Flush Cache</button>
+      <button id="btn-reload" type="button">Reload Lists</button>
+      <a href="/metrics" target="_blank" style="color:var(--muted);text-decoration:none;font-size:12px;padding:0 6px;">/metrics</a>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="overview">Overview</button>
+    <button class="tab" data-tab="querylog">Query Log</button>
+    <button class="tab" data-tab="filters">Filters &amp; Services</button>
+    <button class="tab" data-tab="rewrites">DNS Rewrites</button>
+    <button class="tab" data-tab="security">Security Shield</button>
+    <button class="tab" data-tab="tester">Rule Tester</button>
+  </nav>
+
+  <main class="container">
+    <!-- OVERVIEW -->
+    <section id="tab-overview" class="panel active">
+      <div class="grid-4">
+        <div class="card"><h3>Total Queries</h3><div id="kpi-total" class="kpi-val">0</div><div id="kpi-uptime" class="kpi-sub">Uptime: 0s</div></div>
+        <div class="card"><h3>Blocked</h3><div id="kpi-blocked" class="kpi-val" style="color:var(--red)">0</div><div id="kpi-block-pct" class="kpi-sub">0% blocked</div></div>
+        <div class="card"><h3>Cache Hit Rate</h3><div id="kpi-cache" class="kpi-val" style="color:var(--accent)">0%</div><div id="kpi-cache-sub" class="kpi-sub">0 entries</div></div>
+        <div class="card"><h3>Threats Neutralized</h3><div id="kpi-threats" class="kpi-val" style="color:var(--amber)">0</div><div id="kpi-lat" class="kpi-sub">Avg latency: 0ms</div></div>
+      </div>
+
+      <div class="card" style="margin-bottom:18px;">
+        <h3>Live DNS Traffic (Last 24 Minutes — Total vs Blocked)</h3>
+        <svg id="traffic-chart" class="chart-box" viewBox="0 0 720 150" preserveAspectRatio="none"></svg>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>Top Blocked Domains</h3>
+          <div class="table-wrap"><table><thead><tr><th>Domain</th><th>Count</th></tr></thead><tbody id="top-blocked"></tbody></table></div>
+        </div>
+        <div class="card">
+          <h3>Top Clients</h3>
+          <div class="table-wrap"><table><thead><tr><th>Client IP</th><th>Queries</th></tr></thead><tbody id="top-clients"></tbody></table></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Upstream Resolvers &amp; Latency</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Endpoint</th><th>Proto</th><th>Status</th><th>Requests</th><th>Failures</th><th>Avg Latency</th></tr></thead>
+            <tbody id="upstreams-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- QUERY LOG -->
+    <section id="tab-querylog" class="panel">
+      <div class="card">
+        <div class="row">
+          <input id="log-search" type="search" placeholder="Filter by domain, client IP, or reason...">
+          <select id="log-status">
+            <option value="all">All statuses</option>
+            <option value="blocked_any">All Blocked</option>
+            <option value="allowed">Allowed</option>
+            <option value="cached">Cached</option>
+            <option value="rewritten">Rewritten</option>
+            <option value="cname_cloaked">CNAME Cloaked</option>
+            <option value="rebind_blocked">Rebinding Blocked</option>
+            <option value="threat_blocked">Threat Blocked</option>
+          </select>
+          <button id="btn-reset-stats" class="danger" type="button">Clear Log</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Time</th><th>Client</th><th>Proto</th><th>Domain</th><th>Type</th><th>Status</th><th>Detail / Answers</th><th>Latency</th><th>Quick Action</th></tr></thead>
+            <tbody id="querylog-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- FILTERS & SERVICES -->
+    <section id="tab-filters" class="panel">
+      <div class="card" style="margin-bottom:18px;">
+        <h3>One-Click Service Blocker</h3>
+        <div id="services-grid" class="svc-grid"></div>
+      </div>
+
+      <div class="card">
+        <h3>Custom Filtering Rules (<span id="rule-count">0</span> total rules loaded)</h3>
+        <div class="row">
+          <input id="new-rule" placeholder="e.g. ||ads.example.com^ or @@||safe.example.com^ or ||evil.com^$important">
+          <button id="btn-add-rule" class="primary" type="button">Add Rule</button>
+        </div>
+        <div class="table-wrap">
+          <table><thead><tr><th>Rule</th><th>Action</th></tr></thead><tbody id="rules-body"></tbody></table>
+        </div>
+      </div>
+    </section>
+
+    <!-- REWRITES -->
+    <section id="tab-rewrites" class="panel">
+      <div class="card">
+        <h3>Local DNS Rewrites &amp; Split-Horizon (Supports Wildcards like *.home.lab)</h3>
+        <div class="row">
+          <input id="rw-domain" placeholder="Domain (e.g. *.home.lab or nas.local)">
+          <select id="rw-type"><option value="A">A</option><option value="AAAA">AAAA</option><option value="CNAME">CNAME</option><option value="TXT">TXT</option></select>
+          <input id="rw-answer" placeholder="Answer (e.g. 192.168.1.50)">
+          <button id="btn-add-rw" class="primary" type="button">Save Rewrite</button>
+        </div>
+        <div class="table-wrap">
+          <table><thead><tr><th>Domain</th><th>Type</th><th>Answer</th><th>TTL</th><th>Action</th></tr></thead><tbody id="rewrites-body"></tbody></table>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECURITY SHIELD -->
+    <section id="tab-security" class="panel">
+      <div class="grid-2">
+        <div class="card">
+          <h3>Active Threat Shields</h3>
+          <div class="toggle-row">
+            <div><strong>CNAME Cloaking Uncloaker</strong><div class="kpi-sub">Blocks disguised first-party trackers resolving via CNAME to blocked ad networks</div></div>
+            <button id="tog-cname" type="button">ON</button>
+          </div>
+          <div class="toggle-row">
+            <div><strong>DNS Rebinding Guard</strong><div class="kpi-sub">Blocks public domains resolving to RFC-1918 private or loopback IPs</div></div>
+            <button id="tog-rebind" type="button">ON</button>
+          </div>
+          <div class="toggle-row">
+            <div><strong>SafeSearch Enforcement</strong><div class="kpi-sub">Forces SafeSearch on Google, Bing, DuckDuckGo, and YouTube</div></div>
+            <button id="tog-safe" type="button">OFF</button>
+          </div>
+          <div class="toggle-row">
+            <div><strong>DGA &amp; DNS-Tunneling Detector</strong><div class="kpi-sub">Shannon-entropy &amp; label anomaly analyzer</div></div>
+            <select id="sel-threat"><option value="block">Block</option><option value="alert">Alert Only</option><option value="off">Off</option></select>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Recent Threat Events</h3>
+          <div class="table-wrap">
+            <table><thead><tr><th>Time</th><th>Client</th><th>Domain</th><th>Type</th><th>Detail</th></tr></thead><tbody id="threats-body"></tbody></table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- RULE TESTER -->
+    <section id="tab-tester" class="panel">
+      <div class="card">
+        <h3>Interactive DNS Policy &amp; Threat Diagnostic</h3>
+        <div class="row">
+          <input id="test-domain" placeholder="Enter domain (e.g. doubleclick.net or a9f8e7d6c5b4a392817263544332211.evil.com)">
+          <input id="test-client" value="127.0.0.1" style="max-width:170px;" placeholder="Client IP">
+          <button id="btn-run-test" class="primary" type="button">Run Trace</button>
+        </div>
+        <pre id="test-output" class="trace">Enter any domain above to trace filtering rules, rewrites, service blockers, and entropy/DGA threat scores.</pre>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      var state = { overview: null, activeTab: "overview", authPrompted: false };
+      function esc(s) {
+        return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+          return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+        });
+      }
+      function api(path, opts) {
+        opts = opts ? Object.assign({}, opts) : {};
+        var headers = Object.assign({}, opts.headers || {});
+        var token = sessionStorage.getItem("shielddns_token") || "";
+        if (token) {
+          headers["Authorization"] = "Bearer " + token;
+        }
+        opts.headers = headers;
+        return fetch(path, opts).then(function (r) {
+          if (r.status === 401) {
+            if (!state.authPrompted) {
+              state.authPrompted = true;
+              var entered = window.prompt("ShieldDNS Admin Token required:");
+              if (entered) {
+                sessionStorage.setItem("shielddns_token", entered.trim());
+                state.authPrompted = false;
+                return api(path, opts);
+              }
+            }
+            throw new Error("Unauthorized");
+          }
+          return r.json().then(function (data) {
+            if (!r.ok) {
+              throw new Error((data && data.error) || ("HTTP " + r.status));
+            }
+            return data;
+          });
+        });
+      }
+
+      document.querySelectorAll(".tab").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          state.activeTab = btn.getAttribute("data-tab");
+          document.querySelectorAll(".tab").forEach(function (b) { b.classList.toggle("active", b === btn); });
+          document.querySelectorAll(".panel").forEach(function (p) { p.classList.toggle("active", p.id === "tab-" + state.activeTab); });
+          refreshAll();
+        });
+      });
+
+      function renderOverview(d) {
+        var s = d.summary || {};
+        document.getElementById("kpi-total").textContent = s.totalQueries || 0;
+        document.getElementById("kpi-uptime").textContent = "Uptime: " + (s.uptimeSeconds || 0) + "s · DNS " + (d.dnsListen || "");
+        document.getElementById("kpi-blocked").textContent = s.blockedQueries || 0;
+        document.getElementById("kpi-block-pct").textContent = (s.blockPercent || 0) + "% blocked";
+        document.getElementById("kpi-cache").textContent = (d.cache && d.cache.hitRate ? d.cache.hitRate.toFixed(1) : "0.0") + "%";
+        document.getElementById("kpi-cache-sub").textContent = (d.cache ? d.cache.entries : 0) + " cached entries";
+        document.getElementById("kpi-threats").textContent = s.threatsDetected || 0;
+        document.getElementById("kpi-lat").textContent = "Avg latency: " + (s.avgLatencyMs || 0) + "ms";
+
+        var pill = document.getElementById("status-pill");
+        var txt = document.getElementById("status-text");
+        var pBtn = document.getElementById("btn-pause");
+        if (d.paused) {
+          pill.className = "pill warn";
+          txt.textContent = "Paused (" + d.pauseRemainingS + "s)";
+          pBtn.textContent = "Resume Protection";
+        } else {
+          pill.className = "pill ok";
+          txt.textContent = "Protection Active";
+          pBtn.textContent = "Pause 5m";
+        }
+
+        renderChart(s.timeline || []);
+        renderTop("top-blocked", s.topBlocked || []);
+        renderTop("top-clients", s.topClients || []);
+
+        var ups = (d.upstreams || []).map(function (u) {
+          return '<tr><td class="mono">' + esc(u.address) + '</td><td>' + esc(u.protocol.toUpperCase()) + '</td>' +
+            '<td><span class="badge ' + (u.healthy ? 'b-allowed' : 'b-error') + '">' + (u.healthy ? 'healthy' : 'degraded') + '</span></td>' +
+            '<td>' + u.requests + '</td><td>' + u.failures + '</td><td>' + u.avgLatencyMs + ' ms</td></tr>';
+        }).join("");
+        document.getElementById("upstreams-body").innerHTML = ups || '<tr><td colspan="6">No upstreams configured</td></tr>';
+
+        // Services & rules
+        document.getElementById("rule-count").textContent = d.filter ? d.filter.blockRules : 0;
+        var blockedSet = {};
+        (d.blockedServices || []).forEach(function (id) { blockedSet[id] = true; });
+        document.getElementById("services-grid").innerHTML = (d.serviceCatalog || []).map(function (svc) {
+          var isB = !!blockedSet[svc.id];
+          return '<div class="svc-card ' + (isB ? 'is-blocked' : '') + '"><div><strong>' + esc(svc.name) +
+            '</strong><div class="kpi-sub">' + esc(svc.category) + '</div></div>' +
+            '<button class="sm ' + (isB ? 'danger' : '') + '" data-svc="' + esc(svc.id) + '" data-blocked="' + (isB ? '1' : '0') + '">' +
+            (isB ? 'Blocked' : 'Allow') + '</button></div>';
+        }).join("");
+
+        document.querySelectorAll("[data-svc]").forEach(function (btn) {
+          btn.onclick = function () {
+            api("/api/services", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ id: btn.getAttribute("data-svc"), blocked: btn.getAttribute("data-blocked") !== "1" })
+            }).then(refreshAll);
+          };
+        });
+
+        document.getElementById("rules-body").innerHTML = (d.customRules || []).map(function (r) {
+          return '<tr><td class="mono">' + esc(r) + '</td><td><button class="sm danger" data-del-rule="' + esc(r) + '">Remove</button></td></tr>';
+        }).join("") || '<tr><td colspan="2" style="color:var(--muted)">No custom rules yet.</td></tr>';
+        document.querySelectorAll("[data-del-rule]").forEach(function (btn) {
+          btn.onclick = function () {
+            api("/api/rules", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rule: btn.getAttribute("data-del-rule") }) }).then(refreshAll);
+          };
+        });
+
+        document.getElementById("rewrites-body").innerHTML = (d.rewrites || []).map(function (rw) {
+          return '<tr><td class="mono">' + esc(rw.domain) + '</td><td>' + esc(rw.type) + '</td><td class="mono">' + esc(rw.answer) + '</td><td>' + (rw.ttl || 300) + 's</td>' +
+            '<td><button class="sm danger" data-del-rw="' + esc(rw.domain) + '">Delete</button></td></tr>';
+        }).join("") || '<tr><td colspan="5" style="color:var(--muted)">No DNS rewrites configured.</td></tr>';
+        document.querySelectorAll("[data-del-rw]").forEach(function (btn) {
+          btn.onclick = function () {
+            api("/api/rewrites", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ domain: btn.getAttribute("data-del-rw") }) }).then(refreshAll);
+          };
+        });
+
+        var sec = d.security || {};
+        setToggleBtn("tog-cname", !!sec.cnameUncloaking);
+        setToggleBtn("tog-rebind", !!sec.rebindingGuard);
+        setToggleBtn("tog-safe", !!sec.safeSearch);
+        document.getElementById("sel-threat").value = sec.threatDetector || "alert";
+      }
+
+      function setToggleBtn(id, on) {
+        var el = document.getElementById(id);
+        el.textContent = on ? "ENABLED" : "DISABLED";
+        el.className = on ? "primary sm" : "sm";
+        el.setAttribute("data-on", on ? "1" : "0");
+      }
+
+      function renderTop(id, rows) {
+        document.getElementById(id).innerHTML = rows.map(function (r) {
+          return '<tr><td class="mono">' + esc(r.name) + '</td><td>' + r.count + '</td></tr>';
+        }).join("") || '<tr><td colspan="2" style="color:var(--muted)">No data yet</td></tr>';
+      }
+
+      function renderChart(buckets) {
+        var svg = document.getElementById("traffic-chart");
+        if (!buckets.length) { svg.innerHTML = ""; return; }
+        var maxV = 1;
+        buckets.forEach(function (b) { if (b.total > maxV) maxV = b.total; });
+        var w = 720, h = 130, bw = Math.floor(w / buckets.length) - 4;
+        var bars = buckets.map(function (b, i) {
+          var x = i * (w / buckets.length) + 2;
+          var th = Math.round((b.total / maxV) * h);
+          var bh = Math.round((b.blocked / maxV) * h);
+          return '<rect x="' + x + '" y="' + (140 - th) + '" width="' + bw + '" height="' + th + '" rx="3" fill="#38bdf8" opacity="0.55"></rect>' +
+            '<rect x="' + x + '" y="' + (140 - bh) + '" width="' + bw + '" height="' + bh + '" rx="3" fill="#ef4444" opacity="0.9"></rect>';
+        }).join("");
+        svg.innerHTML = bars;
+      }
+
+      function refreshLog() {
+        var q = encodeURIComponent(document.getElementById("log-search").value || "");
+        var st = encodeURIComponent(document.getElementById("log-status").value || "all");
+        api("/api/querylog?limit=120&search=" + q + "&status=" + st).then(function (d) {
+          var rows = (d.events || []).map(function (ev) {
+            var t = ev.timestamp ? new Date(ev.timestamp).toLocaleTimeString() : "";
+            var detail = ev.threatInfo || (ev.answers && ev.answers.length ? ev.answers.join(", ") : (ev.rule || ev.reason || ""));
+            var isBlk = ev.status === "blocked" || ev.status === "cname_cloaked" || ev.status === "threat_blocked";
+            var qBtn = ev.domain ? '<button class="sm ' + (isBlk ? '' : 'danger') + '" data-quick-rule="' + esc(isBlk ? ('@@||' + ev.domain + '^') : ('||' + ev.domain + '^')) + '">' + (isBlk ? 'Allow' : 'Block') + '</button>' : '';
+            return '<tr><td class="mono">' + esc(t) + '</td><td class="mono">' + esc(ev.clientIp) + '</td><td>' + esc((ev.protocol || '').toUpperCase()) + '</td>' +
+              '<td class="mono">' + esc(ev.domain) + '</td><td>' + esc(ev.qtype) + '</td>' +
+              '<td><span class="badge b-' + esc(ev.status) + '">' + esc(ev.status) + '</span></td>' +
+              '<td class="mono">' + esc(detail) + '</td><td>' + ev.latencyMs + 'ms</td><td>' + qBtn + '</td></tr>';
+          }).join("");
+          document.getElementById("querylog-body").innerHTML = rows || '<tr><td colspan="9" style="color:var(--muted)">No queries recorded yet.</td></tr>';
+          document.querySelectorAll("[data-quick-rule]").forEach(function (btn) {
+            btn.onclick = function () {
+              api("/api/rules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rule: btn.getAttribute("data-quick-rule") }) }).then(refreshAll).catch(function () {});
+            };
+          });
+        }).catch(function () {});
+      }
+
+      function refreshThreats() {
+        api("/api/threats").then(function (d) {
+          var rows = (d.threats || []).map(function (ev) {
+            var t = ev.timestamp ? new Date(ev.timestamp).toLocaleTimeString() : "";
+            return '<tr><td class="mono">' + esc(t) + '</td><td class="mono">' + esc(ev.clientIp) + '</td><td class="mono">' + esc(ev.domain) +
+              '</td><td><span class="badge b-' + esc(ev.status) + '">' + esc(ev.status) + '</span></td><td class="mono">' + esc(ev.threatInfo || ev.reason) + '</td></tr>';
+          }).join("");
+          document.getElementById("threats-body").innerHTML = rows || '<tr><td colspan="5" style="color:var(--muted)">No threat events detected.</td></tr>';
+        }).catch(function () {});
+      }
+
+      function refreshAll() {
+        api("/api/overview").then(function (d) { state.overview = d; renderOverview(d); }).catch(function () {});
+        if (state.activeTab === "querylog") refreshLog();
+        if (state.activeTab === "security") refreshThreats();
+      }
+
+      document.getElementById("btn-pause").onclick = function () {
+        var mins = state.overview && state.overview.paused ? 0 : 5;
+        api("/api/pause", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ minutes: mins }) }).then(refreshAll);
+      };
+      document.getElementById("btn-flush").onclick = function () { api("/api/cache/flush", { method: "POST" }).then(refreshAll); };
+      document.getElementById("btn-reload").onclick = function () { api("/api/blocklists/reload", { method: "POST" }).then(refreshAll); };
+      document.getElementById("btn-reset-stats").onclick = function () { api("/api/stats/reset", { method: "POST" }).then(refreshAll); };
+      document.getElementById("log-search").oninput = refreshLog;
+      document.getElementById("log-status").onchange = refreshLog;
+
+      document.getElementById("btn-add-rule").onclick = function () {
+        var inp = document.getElementById("new-rule");
+        if (!inp.value.trim()) return;
+        api("/api/rules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rule: inp.value.trim() }) }).then(function () { inp.value = ""; refreshAll(); });
+      };
+      document.getElementById("btn-add-rw").onclick = function () {
+        var dom = document.getElementById("rw-domain").value.trim();
+        var typ = document.getElementById("rw-type").value;
+        var ans = document.getElementById("rw-answer").value.trim();
+        if (!dom || !ans) return;
+        api("/api/rewrites", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ domain: dom, type: typ, answer: ans }) }).then(function () {
+          document.getElementById("rw-domain").value = "";
+          document.getElementById("rw-answer").value = "";
+          refreshAll();
+        });
+      };
+
+      function bindSecToggle(id, field) {
+        document.getElementById(id).onclick = function () {
+          var next = document.getElementById(id).getAttribute("data-on") !== "1";
+          var payload = {}; payload[field] = next;
+          api("/api/security", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }).then(refreshAll);
+        };
+      }
+      bindSecToggle("tog-cname", "cnameUncloaking");
+      bindSecToggle("tog-rebind", "rebindingGuard");
+      bindSecToggle("tog-safe", "safeSearch");
+      document.getElementById("sel-threat").onchange = function () {
+        api("/api/security", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ threatDetector: this.value }) }).then(refreshAll);
+      };
+
+      document.getElementById("btn-run-test").onclick = function () {
+        var d = encodeURIComponent(document.getElementById("test-domain").value.trim());
+        var c = encodeURIComponent(document.getElementById("test-client").value.trim() || "127.0.0.1");
+        if (!d) return;
+        api("/api/test?domain=" + d + "&client=" + c).then(function (res) {
+          document.getElementById("test-output").textContent = JSON.stringify(res, null, 2);
+        });
+      };
+
+      refreshAll();
+      setInterval(refreshAll, 3000);
+    })();
+  </script>
+</body>
+</html>

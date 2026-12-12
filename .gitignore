@@ -1,0 +1,17 @@
+# Build artifacts
+/shielddns
+/bin/
+*.exe
+*.out
+coverage.out
+
+# Runtime data
+/data/
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
