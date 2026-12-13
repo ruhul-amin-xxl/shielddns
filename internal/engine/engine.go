@@ -187,6 +187,8 @@ func (e *Engine) HandleDNSWire(ctx context.Context, raw []byte, clientIP, protoc
 		}
 		if req != nil {
 			resp.Header.ID = req.Header.ID
+		} else if len(raw) >= 2 {
+			resp.Header.ID = binary.BigEndian.Uint16(raw[0:2])
 		}
 		wire, _ := resp.Pack()
 		ev := &analytics.QueryEvent{
@@ -241,7 +243,7 @@ func (e *Engine) HandleDNSWire(ctx context.Context, raw []byte, clientIP, protoc
 	dec := e.filter.Evaluate(domain, clientIP)
 	switch dec.Action {
 	case filter.ActionRewrite:
-		wire, answers, rcode := buildRewriteResponse(req, dec.Rewrite)
+		wire, answers, rcode := e.resolveRewriteResponse(ctx, req, dec.Rewrite, clientIP, res)
 		ev.RCode = dnsmsg.RCodeName(rcode)
 		ev.Status = analytics.StatusRewritten
 		ev.Reason = dec.Reason
@@ -594,7 +596,7 @@ func buildBlockResponse(req *dnsmsg.Message, mode string) ([]byte, []string, uin
 	}
 }
 
-func buildRewriteResponse(req *dnsmsg.Message, rw *config.RewriteRule) ([]byte, []string, uint16) {
+func (e *Engine) resolveRewriteResponse(ctx context.Context, req *dnsmsg.Message, rw *config.RewriteRule, clientIP string, res *upstream.Resolver) ([]byte, []string, uint16) {
 	q := req.Questions[0]
 	resp := dnsmsg.NewResponse(req, dnsmsg.RCodeNoError)
 	ttl := rw.TTL
@@ -617,6 +619,9 @@ func buildRewriteResponse(req *dnsmsg.Message, rw *config.RewriteRule) ([]byte, 
 		}
 	case "CNAME":
 		resp.AddCNAME(q.Name, ttl, rw.Answer)
+		if q.Type != dnsmsg.TypeCNAME {
+			e.chaseCNAME(ctx, resp, rw.Answer, q.Type, clientIP, res)
+		}
 	case "TXT":
 		if q.Type == dnsmsg.TypeTXT || q.Type == dnsmsg.TypeANY {
 			resp.AddTXT(q.Name, ttl, rw.Answer)
@@ -625,6 +630,89 @@ func buildRewriteResponse(req *dnsmsg.Message, rw *config.RewriteRule) ([]byte, 
 
 	wire, _ := resp.Pack()
 	return wire, resp.AnswerSummary(), dnsmsg.RCodeNoError
+}
+
+// chaseCNAME resolves a rewritten CNAME target (such as SafeSearch targets or split-horizon aliases)
+// so stub resolvers receive both the CNAME and the terminal A/AAAA/TXT answer records.
+func (e *Engine) chaseCNAME(ctx context.Context, resp *dnsmsg.Message, target string, qtype uint16, clientIP string, res *upstream.Resolver) {
+	visited := map[string]bool{}
+	if len(resp.Questions) > 0 {
+		visited[dnsmsg.NormalizeDomain(resp.Questions[0].Name)] = true
+	}
+	cur := dnsmsg.NormalizeDomain(target)
+
+	for hop := 0; hop < 4 && cur != "" && !visited[cur]; hop++ {
+		visited[cur] = true
+
+		// 1. Check local rewrites first for zero-latency split-horizon CNAME chains.
+		dec := e.filter.Evaluate(cur, clientIP)
+		if dec.Action == filter.ActionRewrite && dec.Rewrite != nil {
+			nextRW := dec.Rewrite
+			nextTTL := nextRW.TTL
+			if nextTTL == 0 {
+				nextTTL = 300
+			}
+			switch strings.ToUpper(nextRW.Type) {
+			case "A":
+				if qtype == dnsmsg.TypeA || qtype == dnsmsg.TypeANY {
+					if ip := net.ParseIP(nextRW.Answer); ip != nil && ip.To4() != nil {
+						resp.AddA(cur, nextTTL, ip)
+					}
+				}
+				return
+			case "AAAA":
+				if qtype == dnsmsg.TypeAAAA || qtype == dnsmsg.TypeANY {
+					if ip := net.ParseIP(nextRW.Answer); ip != nil && ip.To4() == nil {
+						resp.AddAAAA(cur, nextTTL, ip)
+					}
+				}
+				return
+			case "TXT":
+				if qtype == dnsmsg.TypeTXT || qtype == dnsmsg.TypeANY {
+					resp.AddTXT(cur, nextTTL, nextRW.Answer)
+				}
+				return
+			case "CNAME":
+				nextTarget := dnsmsg.NormalizeDomain(nextRW.Answer)
+				if nextTarget != "" && !visited[nextTarget] {
+					resp.AddCNAME(cur, nextTTL, nextTarget)
+					cur = nextTarget
+					continue
+				}
+				return
+			}
+		}
+
+		// 2. Check cache or upstream resolver for external CNAME targets (e.g. SafeSearch).
+		if cachedWire, _, hit := e.cache.Get(cur, qtype, 1); hit != cache.Miss {
+			if parsed, err := dnsmsg.Parse(cachedWire); err == nil {
+				resp.Answers = append(resp.Answers, parsed.Answers...)
+			}
+			return
+		}
+		if res == nil {
+			return
+		}
+		subQ := dnsmsg.NewQuery(1, cur, qtype)
+		subWire, err := subQ.Pack()
+		if err != nil {
+			return
+		}
+		upWire, _, err := res.Exchange(ctx, subWire)
+		if err != nil {
+			return
+		}
+		parsed, err := dnsmsg.Parse(upWire)
+		if err != nil {
+			return
+		}
+		rc := parsed.Header.RCode()
+		if rc == dnsmsg.RCodeNoError || rc == dnsmsg.RCodeNXDomain {
+			e.cache.Put(cur, qtype, rc, parsed.MinTTL(60), upWire)
+		}
+		resp.Answers = append(resp.Answers, parsed.Answers...)
+		return
+	}
 }
 
 func extractHostIP(addr string) string {

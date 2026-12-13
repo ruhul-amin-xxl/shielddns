@@ -28,12 +28,17 @@ func TestLoadSaveAndClone(t *testing.T) {
 	if err := cfg.Save(); err != nil {
 		t.Fatalf("Save failed: %v", err)
 	}
+	// Verify second Save atomically overwrites existing file on all OSes (including Windows)
+	cfg.CustomRules = []string{"||ads.test^", "||ads2.test^"}
+	if err := cfg.Save(); err != nil {
+		t.Fatalf("Second Save overwrite failed: %v", err)
+	}
 
 	reloaded, err := Load(dir, filepath.Join(dir, DefaultConfigFile))
 	if err != nil {
 		t.Fatalf("Load saved config failed: %v", err)
 	}
-	if len(reloaded.CustomRules) != 1 || reloaded.CustomRules[0] != "||ads.test^" {
+	if len(reloaded.CustomRules) != 2 || reloaded.CustomRules[0] != "||ads.test^" {
 		t.Fatalf("unexpected CustomRules after reload: %+v", reloaded.CustomRules)
 	}
 

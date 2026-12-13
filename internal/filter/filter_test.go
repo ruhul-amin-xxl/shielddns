@@ -1,6 +1,9 @@
 package filter
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -73,13 +76,20 @@ func TestFilterPrecedenceServicesSchedulesAndClients(t *testing.T) {
 	if d := eng.Evaluate("grafana.home.lab", "192.168.1.10"); d.Action != ActionRewrite || d.Rewrite.Answer != "192.168.1.99" {
 		t.Fatalf("expected wildcard rewrite, got %+v", d)
 	}
-	// Kids Tablet: SafeSearch + Overnight Bedtime schedule blocks YouTube
+	// Kids Tablet: SafeSearch + Overnight Bedtime schedule blocks YouTube during bedtime,
+	// and enforces Restricted SafeSearch YouTube outside bedtime.
 	if d := eng.Evaluate("www.google.com", "192.168.1.50"); d.Action != ActionRewrite || d.Reason != "safesearch" {
 		t.Fatalf("expected SafeSearch rewrite for Kids Tablet, got %+v", d)
 	}
-	if d := eng.Evaluate("www.youtube.com", "192.168.1.50"); d.Action != ActionRewrite && d.Action != ActionBlock {
-		t.Fatalf("expected youtube restricted for Kids Tablet, got %+v", d)
+	if d := eng.Evaluate("www.youtube.com", "192.168.1.50"); d.Action != ActionBlock || d.Rule != "service:youtube" {
+		t.Fatalf("expected youtube blocked during Kids Tablet bedtime schedule, got %+v", d)
 	}
+	// Daytime (14:00): Kids Tablet gets Restricted SafeSearch CNAME for YouTube
+	eng.nowFunc = func() time.Time { return time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC) }
+	if d := eng.Evaluate("www.youtube.com", "192.168.1.50"); d.Action != ActionRewrite || d.Reason != "safesearch" {
+		t.Fatalf("expected SafeSearch rewrite for youtube during daytime, got %+v", d)
+	}
+	eng.nowFunc = func() time.Time { return time.Date(2026, 12, 12, 23, 30, 0, 0, time.UTC) }
 	// Adult IP at 23:30 should NOT be blocked by Kids Tablet bedtime schedule
 	if d := eng.Evaluate("m.youtube.com", "192.168.1.10"); d.Action != ActionAllow {
 		t.Fatalf("expected youtube allowed for non-kids IP, got %+v", d)
@@ -97,5 +107,41 @@ func TestFilterPrecedenceServicesSchedulesAndClients(t *testing.T) {
 	eng.Pause(0)
 	if d := eng.Evaluate("doubleclick.net", "192.168.1.10"); d.Action != ActionBlock {
 		t.Fatalf("expected resumed engine to block, got %+v", d)
+	}
+}
+
+func TestRemoteBlocklistRetainedAcrossNonFetchReloads(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("||remote-tracker.example^\n"))
+	}))
+	defer srv.Close()
+
+	cfg := config.Default()
+	cfg.Blocklists = []config.BlocklistSource{
+		{Name: "Remote Feed", URL: srv.URL, Enabled: true},
+	}
+
+	eng, err := NewEngine(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Reload(context.Background(), cfg, true); err != nil {
+		t.Fatalf("remote Reload failed: %v", err)
+	}
+	if d := eng.Evaluate("sub.remote-tracker.example", "127.0.0.1"); d.Action != ActionBlock {
+		t.Fatalf("expected remote blocklist domain blocked, got %+v", d)
+	}
+
+	// Simulate MutateConfig reload (fetchRemote=false) when adding a custom rule:
+	// previously fetched remote blocklist rules must remain active!
+	cfg.CustomRules = []string{"||extra-custom.example^"}
+	if err := eng.Reload(context.Background(), cfg, false); err != nil {
+		t.Fatalf("cached Reload failed: %v", err)
+	}
+	if d := eng.Evaluate("sub.remote-tracker.example", "127.0.0.1"); d.Action != ActionBlock {
+		t.Fatalf("remote blocklist rule was lost after non-fetch Reload: %+v", d)
+	}
+	if d := eng.Evaluate("extra-custom.example", "127.0.0.1"); d.Action != ActionBlock {
+		t.Fatalf("custom rule not applied: %+v", d)
 	}
 }

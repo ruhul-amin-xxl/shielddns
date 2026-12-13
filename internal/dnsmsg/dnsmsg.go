@@ -78,7 +78,9 @@ type RR struct {
 	Class    uint16
 	TTL      uint32
 	RData    []byte
-	Target   string // Decoded domain name for CNAME/NS/PTR/MX when parsed
+	Target   string // Decoded domain name for CNAME/NS/PTR/MX/SOA(MNAME) when parsed
+	SOARName string // Decoded RNAME for SOA records
+	SOATail  []byte // 20-byte SOA numeric timers
 	IP       net.IP // Decoded IP for A/AAAA when parsed
 	TXTs     []string
 	Priority uint16 // MX priority
@@ -202,6 +204,14 @@ func parseRRs(raw []byte, off int, count uint16) ([]RR, int, error) {
 					rr.Target = target
 				}
 			}
+		case TypeSOA:
+			if mname, next1, err1 := readName(raw, rdataStart); err1 == nil {
+				if rname, next2, err2 := readName(raw, next1); err2 == nil && next2+20 <= rdataStart+rdLen {
+					rr.Target = mname
+					rr.SOARName = rname
+					rr.SOATail = append([]byte(nil), raw[next2:next2+20]...)
+				}
+			}
 		case TypeTXT:
 			pos := 0
 			for pos < len(rr.RData) {
@@ -253,7 +263,9 @@ func (m *Message) Pack() ([]byte, error) {
 			rdata := rr.RData
 			// Always re-encode domain-bearing RRs from decoded Target so compressed
 			// pointers from a previously parsed packet are never emitted with stale offsets.
-			if len(rdata) == 0 || ((rr.Type == TypeCNAME || rr.Type == TypeNS || rr.Type == TypePTR || rr.Type == TypeMX) && rr.Target != "") {
+			if len(rdata) == 0 ||
+				((rr.Type == TypeCNAME || rr.Type == TypeNS || rr.Type == TypePTR || rr.Type == TypeMX) && rr.Target != "") ||
+				(rr.Type == TypeSOA && len(rr.SOATail) == 20) {
 				rdata, err = encodeRData(rr)
 				if err != nil {
 					return nil, err
@@ -290,6 +302,19 @@ func encodeRData(rr RR) ([]byte, error) {
 		buf := make([]byte, 2, 64)
 		binary.BigEndian.PutUint16(buf[0:2], rr.Priority)
 		return appendName(buf, rr.Target)
+	case TypeSOA:
+		if len(rr.SOATail) != 20 {
+			return rr.RData, nil
+		}
+		buf, err := appendName(nil, rr.Target)
+		if err != nil {
+			return nil, err
+		}
+		buf, err = appendName(buf, rr.SOARName)
+		if err != nil {
+			return nil, err
+		}
+		return append(buf, rr.SOATail...), nil
 	case TypeTXT:
 		var out []byte
 		for _, s := range rr.TXTs {

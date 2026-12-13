@@ -60,8 +60,8 @@ func TestWebDashboardDoHMetricsAndAuth(t *testing.T) {
 
 	qBlock := dnsmsg.NewQuery(0x2222, "ads.doubleclick.net", dnsmsg.TypeA)
 	wireBlock, _ := qBlock.Pack()
-	b64 := base64.RawURLEncoding.EncodeToString(wireBlock)
-	dohGet, err := http.Get(ts.URL + "/dns-query?dns=" + b64)
+	b64Padded := base64.URLEncoding.EncodeToString(wireBlock)
+	dohGet, err := http.Get(ts.URL + "/dns-query?dns=" + b64Padded)
 	if err != nil || dohGet.StatusCode != http.StatusOK {
 		t.Fatalf("DoH GET failed: %v", err)
 	}

@@ -90,9 +90,15 @@
     .toggle-row { display: flex; align-items: center; justify-content: space-between; padding: 12px 0; border-bottom: 1px solid var(--border); }
     .toggle-row:last-child { border-bottom: 0; }
     pre.trace { background: #050811; border: 1px solid var(--border); border-radius: 10px; padding: 14px; overflow-x: auto; font-family: var(--mono); font-size: 12.5px; }
+    .toast {
+      position: fixed; right: 20px; bottom: 20px; z-index: 50; max-width: 420px;
+      padding: 10px 14px; border-radius: 10px; background: #1e1b2e; border: 1px solid rgba(239,68,68,0.5);
+      color: #fca5a5; font-size: 13px; box-shadow: 0 10px 25px rgba(0,0,0,0.45); display: none;
+    }
   </style>
 </head>
 <body>
+  <div id="toast" class="toast"></div>
   <header class="topbar">
     <div class="brand">
       <span class="shield-icon">S</span>
@@ -262,6 +268,15 @@
   <script>
     (function () {
       var state = { overview: null, activeTab: "overview", authPrompted: false };
+      var toastTimer = null;
+      function showErr(err) {
+        var el = document.getElementById("toast");
+        if (!el) return;
+        el.textContent = (err && err.message) ? err.message : String(err || "Request failed");
+        el.style.display = "block";
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () { el.style.display = "none"; }, 4500);
+      }
       function esc(s) {
         return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
           return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
@@ -460,19 +475,21 @@
 
       document.getElementById("btn-pause").onclick = function () {
         var mins = state.overview && state.overview.paused ? 0 : 5;
-        api("/api/pause", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ minutes: mins }) }).then(refreshAll);
+        api("/api/pause", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ minutes: mins }) }).then(refreshAll).catch(showErr);
       };
-      document.getElementById("btn-flush").onclick = function () { api("/api/cache/flush", { method: "POST" }).then(refreshAll); };
-      document.getElementById("btn-reload").onclick = function () { api("/api/blocklists/reload", { method: "POST" }).then(refreshAll); };
-      document.getElementById("btn-reset-stats").onclick = function () { api("/api/stats/reset", { method: "POST" }).then(refreshAll); };
+      document.getElementById("btn-flush").onclick = function () { api("/api/cache/flush", { method: "POST" }).then(refreshAll).catch(showErr); };
+      document.getElementById("btn-reload").onclick = function () { api("/api/blocklists/reload", { method: "POST" }).then(refreshAll).catch(showErr); };
+      document.getElementById("btn-reset-stats").onclick = function () { api("/api/stats/reset", { method: "POST" }).then(refreshAll).catch(showErr); };
       document.getElementById("log-search").oninput = refreshLog;
       document.getElementById("log-status").onchange = refreshLog;
 
       document.getElementById("btn-add-rule").onclick = function () {
         var inp = document.getElementById("new-rule");
         if (!inp.value.trim()) return;
-        api("/api/rules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rule: inp.value.trim() }) }).then(function () { inp.value = ""; refreshAll(); });
+        api("/api/rules", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rule: inp.value.trim() }) }).then(function () { inp.value = ""; refreshAll(); }).catch(showErr);
       };
+      document.getElementById("new-rule").addEventListener("keydown", function (e) { if (e.key === "Enter") document.getElementById("btn-add-rule").click(); });
+
       document.getElementById("btn-add-rw").onclick = function () {
         var dom = document.getElementById("rw-domain").value.trim();
         var typ = document.getElementById("rw-type").value;
@@ -482,21 +499,22 @@
           document.getElementById("rw-domain").value = "";
           document.getElementById("rw-answer").value = "";
           refreshAll();
-        });
+        }).catch(showErr);
       };
+      document.getElementById("rw-answer").addEventListener("keydown", function (e) { if (e.key === "Enter") document.getElementById("btn-add-rw").click(); });
 
       function bindSecToggle(id, field) {
         document.getElementById(id).onclick = function () {
           var next = document.getElementById(id).getAttribute("data-on") !== "1";
           var payload = {}; payload[field] = next;
-          api("/api/security", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }).then(refreshAll);
+          api("/api/security", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }).then(refreshAll).catch(showErr);
         };
       }
       bindSecToggle("tog-cname", "cnameUncloaking");
       bindSecToggle("tog-rebind", "rebindingGuard");
       bindSecToggle("tog-safe", "safeSearch");
       document.getElementById("sel-threat").onchange = function () {
-        api("/api/security", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ threatDetector: this.value }) }).then(refreshAll);
+        api("/api/security", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ threatDetector: this.value }) }).then(refreshAll).catch(showErr);
       };
 
       document.getElementById("btn-run-test").onclick = function () {
@@ -505,8 +523,9 @@
         if (!d) return;
         api("/api/test?domain=" + d + "&client=" + c).then(function (res) {
           document.getElementById("test-output").textContent = JSON.stringify(res, null, 2);
-        });
+        }).catch(showErr);
       };
+      document.getElementById("test-domain").addEventListener("keydown", function (e) { if (e.key === "Enter") document.getElementById("btn-run-test").click(); });
 
       refreshAll();
       setInterval(refreshAll, 3000);

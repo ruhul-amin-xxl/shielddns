@@ -136,7 +136,7 @@ func (s *Server) handleDoH(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch r.Method {
 	case http.MethodGet:
-		rawB64 := r.URL.Query().Get("dns")
+		rawB64 := strings.TrimRight(strings.TrimSpace(r.URL.Query().Get("dns")), "=")
 		if rawB64 == "" {
 			http.Error(w, "missing dns query parameter", http.StatusBadRequest)
 			return

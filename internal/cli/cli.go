@@ -208,6 +208,17 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "  Rules Loaded: %d block, %d allow, %d rewrite\n", fStats.BlockRules, fStats.AllowRules, fStats.RewriteRules)
 	fmt.Fprintf(stdout, "Press Ctrl+C to stop.\n")
 
+	for _, src := range cfg.Blocklists {
+		if src.Enabled && src.URL != "" {
+			go func() {
+				if err := eng.ReloadBlocklists(ctx, true); err != nil && ctx.Err() == nil {
+					fmt.Fprintf(stderr, "remote blocklist sync warning: %v\n", err)
+				}
+			}()
+			break
+		}
+	}
+
 	select {
 	case <-ctx.Done():
 	case err := <-errCh:

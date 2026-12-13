@@ -46,6 +46,8 @@ func startMockUpstream(t *testing.T) (string, func()) {
 			case "rebind.evil.example":
 				// DNS rebinding attack pointing a public domain to router LAN IP!
 				resp.AddA(q.Name, 60, net.ParseIP("192.168.1.1"))
+			case "forcesafesearch.google.com":
+				resp.AddA(q.Name, 300, net.ParseIP("216.239.38.120"))
 			default:
 				resp.AddA(q.Name, 60, net.ParseIP("203.0.113.10"))
 			}
@@ -67,7 +69,9 @@ func TestEndToEndUDPAndTCPEngineSecurityFeatures(t *testing.T) {
 	cfg.Upstreams = []string{"udp://" + upAddr}
 	cfg.Rewrites = []config.RewriteRule{
 		{Domain: "*.home.lab", Type: "A", Answer: "192.168.10.5", TTL: 300},
+		{Domain: "alias.home.lab", Type: "CNAME", Answer: "grafana.home.lab", TTL: 300},
 	}
+	cfg.Security.SafeSearch = true
 	cfg.Security.RateLimitQPS = 100
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
@@ -101,6 +105,23 @@ func TestEndToEndUDPAndTCPEngineSecurityFeatures(t *testing.T) {
 	respTCP := tcpQuery(t, dnsAddr, "grafana.home.lab", dnsmsg.TypeA)
 	if ips := respTCP.ExtractIPs(); len(ips) != 1 || ips[0].String() != "192.168.10.5" {
 		t.Fatalf("expected TCP wildcard rewrite 192.168.10.5, got %v", ips)
+	}
+
+	// 2b. Local CNAME rewrite & SafeSearch CNAME rewrite both chase CNAME target and include terminal A record
+	respAlias := udpQuery(t, dnsAddr, "alias.home.lab", dnsmsg.TypeA)
+	if cnames, ips := respAlias.ExtractCNAMEs(), respAlias.ExtractIPs(); len(cnames) != 1 || cnames[0] != "grafana.home.lab" || len(ips) != 1 || ips[0].String() != "192.168.10.5" {
+		t.Fatalf("expected local CNAME + chased A record, got cnames=%v ips=%v", cnames, ips)
+	}
+	respSafe := udpQuery(t, dnsAddr, "www.google.com", dnsmsg.TypeA)
+	if cnames, ips := respSafe.ExtractCNAMEs(), respSafe.ExtractIPs(); len(cnames) != 1 || cnames[0] != "forcesafesearch.google.com" || len(ips) != 1 || ips[0].String() != "216.239.38.120" {
+		t.Fatalf("expected SafeSearch CNAME + chased upstream A 216.239.38.120, got cnames=%v ips=%v", cnames, ips)
+	}
+
+	// 2c. Malformed packet preserves client's 2-byte Transaction ID in FORMERR response
+	malformed := []byte{0xBE, 0xEF, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x0C}
+	errWire, _ := eng.HandleDNSWire(ctx, malformed, "127.0.0.1", "udp")
+	if parsedErr, perr := dnsmsg.Parse(errWire); perr != nil || parsedErr.Header.ID != 0xBEEF || parsedErr.Header.RCode() != dnsmsg.RCodeFormErr {
+		t.Fatalf("expected FORMERR preserving ID 0xBEEF, got err=%v msg=%+v", perr, parsedErr)
 	}
 
 	// 3. Clean domain forwarded via upstream & cached on second request

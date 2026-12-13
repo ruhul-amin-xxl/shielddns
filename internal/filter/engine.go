@@ -71,6 +71,7 @@ type Engine struct {
 	globalScheds   []config.ScheduleRule
 	globalSafe     bool
 	clients        []compiledClient
+	remoteCache    map[string]string // URL -> last fetched rules payload
 	loadedLists    int
 	pausedUntil    time.Time
 	nowFunc        func() time.Time
@@ -80,8 +81,9 @@ type Engine struct {
 // local blocklist files, rewrites, services, and client profiles).
 func NewEngine(cfg *config.Config) (*Engine, error) {
 	e := &Engine{
-		serviceMap: make(map[string][]string, len(ServiceCatalog)),
-		nowFunc:    time.Now,
+		serviceMap:  make(map[string][]string, len(ServiceCatalog)),
+		remoteCache: make(map[string]string),
+		nowFunc:     time.Now,
 	}
 	for _, svc := range ServiceCatalog {
 		e.serviceMap[svc.ID] = svc.Domains
@@ -132,8 +134,27 @@ func (e *Engine) Reload(ctx context.Context, cfg *config.Config, fetchRemote boo
 			parseRulesReader(f, name, blocked, allowed, impBlock)
 			_ = f.Close()
 			loadedLists++
-		} else if src.URL != "" && fetchRemote {
-			if err := fetchRemoteBlocklist(ctx, src.URL, name, blocked, allowed, impBlock); err == nil {
+		} else if src.URL != "" {
+			e.mu.RLock()
+			cachedBody, hasCached := e.remoteCache[src.URL]
+			e.mu.RUnlock()
+
+			if fetchRemote {
+				body, err := downloadRemoteBlocklist(ctx, src.URL)
+				if err != nil {
+					if !hasCached {
+						return fmt.Errorf("fetch blocklist %q (%s): %w", name, src.URL, err)
+					}
+					body = cachedBody
+				} else {
+					e.mu.Lock()
+					e.remoteCache[src.URL] = body
+					e.mu.Unlock()
+				}
+				parseRulesReader(strings.NewReader(body), name, blocked, allowed, impBlock)
+				loadedLists++
+			} else if hasCached {
+				parseRulesReader(strings.NewReader(cachedBody), name, blocked, allowed, impBlock)
 				loadedLists++
 			}
 		}
@@ -272,26 +293,6 @@ func (e *Engine) Evaluate(domain string, clientIP string) Decision {
 		}
 	}
 
-	// SafeSearch enforcement (global or per-client)
-	safeSearch := e.globalSafe || (profile != nil && profile.SafeSearch)
-	if safeSearch {
-		if target, ok := SafeSearchTargets[dom]; ok {
-			rw := config.RewriteRule{
-				Domain: dom,
-				Type:   "CNAME",
-				Answer: target,
-				TTL:    300,
-			}
-			return Decision{
-				Action:  ActionRewrite,
-				Reason:  "safesearch",
-				Rule:    dom + " -> " + target,
-				Source:  "safesearch",
-				Rewrite: &rw,
-			}
-		}
-	}
-
 	// Bypass if globally paused or client profile disables blocking.
 	if e.pausedUntil.After(now) || (profile != nil && profile.BypassBlocking) {
 		return Decision{Action: ActionAllow, Reason: "bypassed"}
@@ -315,6 +316,26 @@ func (e *Engine) Evaluate(domain string, clientIP string) Decision {
 	// 5. Standard blocklists.
 	if ent, ok := matchSuffixMap(dom, e.blocked); ok {
 		return Decision{Action: ActionBlock, Reason: "blocklist", Rule: ent.rule, Source: ent.source}
+	}
+
+	// 6. SafeSearch enforcement (global or per-client) for allowed search/video engines.
+	safeSearch := e.globalSafe || (profile != nil && profile.SafeSearch)
+	if safeSearch {
+		if target, ok := SafeSearchTargets[dom]; ok {
+			rw := config.RewriteRule{
+				Domain: dom,
+				Type:   "CNAME",
+				Answer: target,
+				TTL:    300,
+			}
+			return Decision{
+				Action:  ActionRewrite,
+				Reason:  "safesearch",
+				Rule:    dom + " -> " + target,
+				Source:  "safesearch",
+				Rewrite: &rw,
+			}
+		}
 	}
 
 	return Decision{Action: ActionAllow}
@@ -546,23 +567,26 @@ func sanitizeDomainToken(s string) string {
 	return dom
 }
 
-func fetchRemoteBlocklist(ctx context.Context, rawURL, source string, blocked, allowed, impBlock map[string]ruleEntry) error {
+func downloadRemoteBlocklist(ctx context.Context, rawURL string) (string, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	req.Header.Set("User-Agent", "ShieldDNS/0.1")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, rawURL)
+		return "", fmt.Errorf("HTTP %d from %s", resp.StatusCode, rawURL)
 	}
 	limited := io.LimitReader(resp.Body, 25*1024*1024) // 25MB safety cap
-	parseRulesReader(limited, source, blocked, allowed, impBlock)
-	return nil
+	data, err := io.ReadAll(limited)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
 }

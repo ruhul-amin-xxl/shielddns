@@ -163,13 +163,13 @@ func (s *Store) Record(ev QueryEvent) {
 	}
 
 	if ev.Domain != "" {
-		s.domainCounts[ev.Domain]++
+		incrementBoundedCounter(s.domainCounts, ev.Domain)
 		if isBlocked {
-			s.blockCounts[ev.Domain]++
+			incrementBoundedCounter(s.blockCounts, ev.Domain)
 		}
 	}
 	if ev.ClientIP != "" {
-		s.clientCounts[ev.ClientIP]++
+		incrementBoundedCounter(s.clientCounts, ev.ClientIP)
 	}
 
 	// Ring-buffer query log
@@ -395,4 +395,28 @@ func topN(m map[string]uint64, n int) []TopItem {
 		items = items[:n]
 	}
 	return items
+}
+
+const maxTrackedCounterKeys = 10000
+
+// incrementBoundedCounter bounds cardinality under high-entropy DGA / random-subdomain floods
+// while preserving heavy-hitter accuracy for top-N metrics.
+func incrementBoundedCounter(m map[string]uint64, key string) {
+	if _, exists := m[key]; exists {
+		m[key]++
+		return
+	}
+	if len(m) >= maxTrackedCounterKeys {
+		pruned := 0
+		for k, v := range m {
+			if v <= 1 {
+				delete(m, k)
+				pruned++
+			}
+		}
+		if pruned == 0 && len(m) >= maxTrackedCounterKeys {
+			return
+		}
+	}
+	m[key] = 1
 }
