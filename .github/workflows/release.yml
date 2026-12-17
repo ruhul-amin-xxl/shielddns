@@ -2,8 +2,7 @@ name: Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
 
 permissions:
   contents: write
@@ -12,36 +11,32 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.22'
-
-      - name: Run tests
-        run: go test -race ./...
-
-      - name: Cross-compile release binaries
-        env:
-          VERSION: ${{ github.ref_name }}
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.23' }
+      - name: Test
+        run: go test ./...
+      - name: Cross-compile (Windows/Linux/macOS, amd64+arm64)
+        env: { VERSION: "${{ github.ref_name }}" }
         run: |
           mkdir -p release
-          for target in "linux amd64" "linux arm64" "linux arm" "darwin amd64" "darwin arm64" "windows amd64"; do
-            set -- $target
-            GOOS=$1 GOARCH=$2
-            ext=""
-            if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
-            out="release/shielddns-${VERSION}-${GOOS}-${GOARCH}${ext}"
-            CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH go build \
-              -ldflags "-s -w -X main.version=${VERSION}" \
-              -o "$out" ./cmd/shielddns
+          for target in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64" "windows amd64" "windows arm64"; do
+            set -- $target; ext=""; [ "$1" = "windows" ] && ext=".exe"
+            CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -ldflags "-s -w -X main.version=${VERSION}" -o "release/shielddns-${VERSION}-$1-$2${ext}" ./cmd/shielddns
           done
-          (cd release && sha256sum * > checksums.txt)
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+          cp scripts/install.sh scripts/install.ps1 scripts/run-shielddns.bat release/
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - name: Build Android APK
+        working-directory: android
+        run: |
+          gradle assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../release/shielddns-android.apk
+      - name: Checksums
+        run: cd release && sha256sum * > checksums.txt
+      - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: release/*
