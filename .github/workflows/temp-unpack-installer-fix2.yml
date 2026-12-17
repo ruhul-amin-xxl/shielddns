@@ -1,0 +1,37 @@
+name: temp-unpack-installer-fix2
+on:
+  push:
+    paths:
+      - ".github/workflows/temp-unpack-installer-fix2.yml"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack installer fix
+        run: |
+          set -eux
+          unzip -l shielddns-installer-fix2.zip
+          rm -rf /tmp/installer-fix
+          mkdir -p /tmp/installer-fix scripts
+          unzip -o shielddns-installer-fix2.zip -d /tmp/installer-fix
+          find /tmp/installer-fix -type f -print
+          sh_src="$(find /tmp/installer-fix -path '*/scripts/install.sh' -type f | head -n 1)"
+          if [ -z "$sh_src" ]; then sh_src="$(find /tmp/installer-fix -name 'install.sh' -type f | head -n 1)"; fi
+          ps_src="$(find /tmp/installer-fix -path '*/scripts/install.ps1' -type f | head -n 1)"
+          if [ -z "$ps_src" ]; then ps_src="$(find /tmp/installer-fix -name 'install.ps1' -type f | head -n 1)"; fi
+          test -n "$sh_src"
+          test -n "$ps_src"
+          cp "$sh_src" scripts/install.sh
+          cp "$ps_src" scripts/install.ps1
+          chmod +x scripts/install.sh
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add scripts/install.sh scripts/install.ps1
+          git status --short
+          if git diff --cached --quiet; then echo "No installer changes"; exit 0; fi
+          git commit -m "fix: update installer scripts"
+          git push
