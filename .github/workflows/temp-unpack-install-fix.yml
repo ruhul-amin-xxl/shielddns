@@ -1,0 +1,21 @@
+name: temp-unpack-install-fix
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack install fix excluding workflows
+        run: |
+          unzip -l shielddns-install-fix-push.zip
+          unzip -o shielddns-install-fix-push.zip -x '.github/workflows/*'
+          rm shielddns-install-fix-push.zip
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git commit -m "fix: install scripts use versionless release assets"
+          git push
