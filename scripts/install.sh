@@ -39,7 +39,7 @@ trap 'rm -f "$TMP"' EXIT INT TERM
 
 download() { # $1 = url
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --retry 2 -o "$TMP" "$1"
+    curl -fsL --retry 2 -o "$TMP" "$1"
   elif command -v wget >/dev/null 2>&1; then
     wget -q -O "$TMP" "$1"
   else
@@ -114,7 +114,7 @@ chmod +x "$DEST_DIR/shielddns" 2>/dev/null || sudo chmod +x "$DEST_DIR/shielddns
 trap - EXIT INT TERM
 
 # Remove a stale copy elsewhere that would shadow the new one in PATH.
-for STALE in "$HOME/.local/bin/shielddns" "/usr/local/bin/shielddns"; do
+for STALE in "$OLD_BIN" "$HOME/go/bin/shielddns" "$HOME/.local/bin/shielddns" "/usr/local/bin/shielddns"; do
   if [ "$STALE" != "$DEST_DIR/shielddns" ] && [ -e "$STALE" ]; then
     if rm -f "$STALE" 2>/dev/null; then
       echo "Removed old ShieldDNS copy: $STALE"
