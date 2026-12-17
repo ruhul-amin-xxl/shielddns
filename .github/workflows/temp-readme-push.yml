@@ -1,0 +1,38 @@
+name: Temp README Push
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack README zip and clean up
+        run: |
+          set -eux
+          rm -rf /tmp/unpack /tmp/unpack-copy
+          mkdir -p /tmp/unpack
+          unzip -o shielddns-readme-push.zip -d /tmp/unpack
+          find /tmp/unpack -type f -print
+          rm -rf /tmp/unpack/__MACOSX
+          if [ ! -f /tmp/unpack/README.md ]; then
+            found="$(find /tmp/unpack -name README.md -type f | head -n 1)"
+            if [ -n "$found" ]; then
+              src="$(dirname "$found")"
+              mkdir -p /tmp/unpack-copy
+              cp -a "$src"/. /tmp/unpack-copy/
+              rm -rf /tmp/unpack
+              mv /tmp/unpack-copy /tmp/unpack
+            fi
+          fi
+          test -f /tmp/unpack/README.md
+          cp -a /tmp/unpack/. ./
+          rm -f shielddns-readme-push.zip .github/workflows/temp-readme-push.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git diff --cached --stat
+          git commit -m "docs: update README"
+          git push
