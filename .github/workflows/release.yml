@@ -23,6 +23,8 @@ jobs:
           for target in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64" "windows amd64" "windows arm64"; do
             set -- $target; ext=""; [ "$1" = "windows" ] && ext=".exe"
             CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -ldflags "-s -w -X main.version=${VERSION}" -o "release/shielddns-${VERSION}-$1-$2${ext}" ./cmd/shielddns
+            # Versionless copy for install scripts (releases/latest/download/shielddns-<os>-<arch>)
+            cp "release/shielddns-${VERSION}-$1-$2${ext}" "release/shielddns-$1-$2${ext}"
           done
           cp scripts/install.sh scripts/install.ps1 scripts/run-shielddns.bat release/
       - uses: actions/setup-java@v4
