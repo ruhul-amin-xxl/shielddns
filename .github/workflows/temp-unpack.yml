@@ -1,0 +1,55 @@
+name: Temp unpack ShieldDNS v2.0.0
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/temp-unpack.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Unpack v2.0.0 zip over repository
+        run: |
+          set -euxo pipefail
+          ls -la
+          test -f shielddns-v2.0.0-push.zip
+          rm -rf /tmp/unpack
+          mkdir -p /tmp/unpack
+          unzip -o shielddns-v2.0.0-push.zip -d /tmp/unpack
+          find /tmp/unpack -maxdepth 3 -print | sort
+          SRC=/tmp/unpack
+          if [ ! -f "$SRC/go.mod" ]; then
+            for d in "$SRC"/*/; do
+              if [ -f "${d}go.mod" ]; then SRC=${d%/}; break; fi
+            done
+          fi
+          if [ ! -f "$SRC/go.mod" ] && [ ! -d "$SRC/cmd" ]; then
+            count=$(find "$SRC" -mindepth 1 -maxdepth 1 -type d | wc -l)
+            files=$(find "$SRC" -mindepth 1 -maxdepth 1 -type f | wc -l)
+            if [ "$count" -eq 1 ] && [ "$files" -eq 0 ]; then
+              SRC=$(find "$SRC" -mindepth 1 -maxdepth 1 -type d)
+            fi
+          fi
+          echo "Unpack source: $SRC"
+          ls -la "$SRC"
+          rsync -a --exclude='.git/' --exclude='shielddns-v2.0.0-push.zip' "$SRC"/ ./
+          rm -f shielddns-v2.0.0-push.zip .github/workflows/temp-unpack.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          git commit -m "ShieldDNS v2.0.0"
+          git push origin HEAD:main
