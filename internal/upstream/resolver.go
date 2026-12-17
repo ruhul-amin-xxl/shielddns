@@ -153,9 +153,18 @@ func (r *Resolver) exchangeFastest(ctx context.Context, query []byte) ([]byte, s
 	}
 
 	var lastErr error
+	var fallback []byte
+	var fallbackAddr string
 	for i := 0; i < len(r.endpoints); i++ {
 		res := <-ch
 		if res.err == nil && len(res.resp) >= 12 {
+			// A fast SERVFAIL/REFUSED (e.g. an ISP or firewall instantly
+			// refusing UDP/53) must not beat a slower upstream that would
+			// actually answer. Keep it only as a last-resort fallback.
+			if isErrorRCode(res.resp) {
+				fallback, fallbackAddr = res.resp, res.addr
+				continue
+			}
 			won.Store(true)
 			cancel()
 			return res.resp, res.addr, nil
@@ -164,10 +173,24 @@ func (r *Resolver) exchangeFastest(ctx context.Context, query []byte) ([]byte, s
 			lastErr = res.err
 		}
 	}
+	if fallback != nil {
+		return fallback, fallbackAddr, nil
+	}
 	if lastErr == nil {
 		lastErr = errors.New("all upstreams failed")
 	}
 	return nil, "", lastErr
+}
+
+// isErrorRCode reports whether a DNS wire response carries SERVFAIL or
+// REFUSED, which mean "this upstream could not answer" rather than a real
+// answer (NXDOMAIN is a real answer and is not treated as an error).
+func isErrorRCode(resp []byte) bool {
+	if len(resp) < 4 {
+		return false
+	}
+	rcode := binary.BigEndian.Uint16(resp[2:4]) & 0x000F
+	return rcode == 2 || rcode == 5 // SERVFAIL, REFUSED
 }
 
 func (r *Resolver) exchangeRoundRobin(ctx context.Context, query []byte) ([]byte, string, error) {
@@ -177,14 +200,23 @@ func (r *Resolver) exchangeRoundRobin(ctx context.Context, query []byte) ([]byte
 
 func (r *Resolver) exchangeFailover(ctx context.Context, query []byte, startIdx int) ([]byte, string, error) {
 	var lastErr error
+	var fallback []byte
+	var fallbackAddr string
 	n := len(r.endpoints)
 	for i := 0; i < n; i++ {
 		ep := r.endpoints[(startIdx+i)%n]
 		resp, err := r.queryEndpoint(ctx, ep, query, nil)
 		if err == nil && len(resp) >= 12 {
+			if isErrorRCode(resp) {
+				fallback, fallbackAddr = resp, ep.raw
+				continue
+			}
 			return resp, ep.raw, nil
 		}
 		lastErr = err
+	}
+	if fallback != nil {
+		return fallback, fallbackAddr, nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("all upstreams failed")

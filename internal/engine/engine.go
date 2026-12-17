@@ -254,7 +254,13 @@ func (e *Engine) HandleDNSWire(ctx context.Context, raw []byte, clientIP, protoc
 		return wire, ev
 
 	case filter.ActionBlock:
-		wire, answers, rcode := buildBlockResponse(req, blockMode)
+		// The DoH canary must be NXDOMAIN (not 0.0.0.0) or browsers will
+		// not recognise it and will keep using DNS-over-HTTPS.
+		effectiveMode := blockMode
+		if dec.Reason == "doh-canary" {
+			effectiveMode = "nxdomain"
+		}
+		wire, answers, rcode := buildBlockResponse(req, effectiveMode)
 		ev.RCode = dnsmsg.RCodeName(rcode)
 		ev.Status = analytics.StatusBlocked
 		ev.Reason = dec.Reason

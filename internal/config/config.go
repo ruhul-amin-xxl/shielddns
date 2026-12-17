@@ -87,16 +87,32 @@ type Config struct {
 	BlockMode        string            `json:"blockMode"` // "null-ip", "nxdomain", "refused"
 	BuiltInLists     bool              `json:"builtInLists"`
 	Blocklists       []BlocklistSource `json:"blocklists,omitempty"`
-	CustomRules      []string          `json:"customRules,omitempty"`
-	BlockedServices  []string          `json:"blockedServices,omitempty"`
-	Rewrites         []RewriteRule     `json:"rewrites,omitempty"`
-	Clients          []ClientProfile   `json:"clients,omitempty"`
-	Schedules        []ScheduleRule    `json:"schedules,omitempty"`
-	Security         SecurityConfig    `json:"security"`
-	Cache            CacheConfig       `json:"cache"`
-	QueryLogSize     int               `json:"queryLogSize"`
+	// BlocklistUpdateHours is how often remote blocklists are re-downloaded (default 12).
+	BlocklistUpdateHours int `json:"blocklistUpdateHours,omitempty"`
+	// BlockDoHCanary answers NXDOMAIN for use-application-dns.net so browsers
+	// disable their built-in DNS-over-HTTPS and keep using ShieldDNS.
+	BlockDoHCanary  bool            `json:"blockDohCanary"`
+	CustomRules     []string        `json:"customRules,omitempty"`
+	BlockedServices []string        `json:"blockedServices,omitempty"`
+	Rewrites        []RewriteRule   `json:"rewrites,omitempty"`
+	Clients         []ClientProfile `json:"clients,omitempty"`
+	Schedules       []ScheduleRule  `json:"schedules,omitempty"`
+	Security        SecurityConfig  `json:"security"`
+	Cache           CacheConfig     `json:"cache"`
+	QueryLogSize    int             `json:"queryLogSize"`
 
 	ConfigPath string `json:"-"`
+}
+
+// DefaultBlocklists returns the large maintained remote feeds enabled out of
+// the box. Without these ShieldDNS only has the ~81-rule built-in starter
+// list, which lets most ad/tracker domains through.
+func DefaultBlocklists() []BlocklistSource {
+	return []BlocklistSource{
+		{Name: "StevenBlack Hosts", URL: "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts", Enabled: true},
+		{Name: "AdGuard DNS Filter", URL: "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt", Enabled: true},
+		{Name: "oisd Big", URL: "https://big.oisd.nl/domainswild", Enabled: true},
+	}
 }
 
 // Default returns a production-ready default ShieldDNS configuration.
@@ -113,9 +129,12 @@ func Default() *Config {
 			"tls://1.1.1.1:853",
 			"udp://1.1.1.1:53",
 		},
-		UpstreamTimeout: 4000,
-		BlockMode:       "null-ip",
-		BuiltInLists:    true,
+		UpstreamTimeout:      4000,
+		BlockMode:            "null-ip",
+		BuiltInLists:         true,
+		Blocklists:           DefaultBlocklists(),
+		BlocklistUpdateHours: 12,
+		BlockDoHCanary:       true,
 		Rewrites: []RewriteRule{
 			{Domain: "shield.local", Type: "A", Answer: "127.0.0.1", TTL: 300},
 		},
@@ -171,6 +190,18 @@ func Load(workDir, explicitPath string) (*Config, error) {
 		return nil, fmt.Errorf("parse config %q: %w", target, err)
 	}
 	cfg.ConfigPath = target
+	// Older configs (created by `shielddns init`) only listed the local
+	// custom list, so almost no ads were blocked. Merge in any missing
+	// default remote feeds; a feed present but disabled stays disabled.
+	have := make(map[string]bool, len(cfg.Blocklists))
+	for _, src := range cfg.Blocklists {
+		have[src.URL] = true
+	}
+	for _, def := range DefaultBlocklists() {
+		if !have[def.URL] {
+			cfg.Blocklists = append(cfg.Blocklists, def)
+		}
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -289,6 +320,9 @@ func (c *Config) Validate() error {
 	}
 	if c.QueryLogSize <= 0 {
 		c.QueryLogSize = 5000
+	}
+	if c.BlocklistUpdateHours <= 0 {
+		c.BlocklistUpdateHours = 12
 	}
 
 	// Validate client CIDRs & client schedules

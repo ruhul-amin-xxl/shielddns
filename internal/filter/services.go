@@ -164,4 +164,12 @@ const BuiltInStarterRules = `
 ||adcash.com^
 ||coinhive.com^
 ||cryptoloot.pro^
+# Known third-party DoH endpoints: resolving these is how browsers/apps find
+# a DNS-over-HTTPS server to bypass local filtering. ShieldDNS's own
+# upstreams (cloudflare-dns.com, dns.quad9.net) are intentionally not listed.
+||dns.google^
+||mozilla.cloudflare-dns.com^
+||doh.opendns.com^
+||dns.adguard-dns.com^
+||doh.cleanbrowsing.org^
 `

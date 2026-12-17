@@ -1,0 +1,32 @@
+{
+  "dnsListen": "0.0.0.0:53",
+  "enableTcp": true,
+  "httpListen": "0.0.0.0:3080",
+  "enableDoh": true,
+  "upstreamStrategy": "fastest",
+  "upstreams": [
+    "https://cloudflare-dns.com/dns-query",
+    "https://dns.quad9.net/dns-query",
+    "tls://1.1.1.1:853",
+    "udp://1.1.1.1:53"
+  ],
+  "upstreamTimeoutMs": 4000,
+  "blockMode": "null-ip",
+  "builtInLists": true,
+  "blocklists": [
+    { "name": "StevenBlack Hosts", "url": "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts", "enabled": true },
+    { "name": "AdGuard DNS Filter", "url": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt", "enabled": true },
+    { "name": "oisd Big", "url": "https://big.oisd.nl/domainswild", "enabled": true },
+    { "name": "Local Custom List", "file": "custom-blocklist.txt", "enabled": true }
+  ],
+  "blocklistUpdateHours": 12,
+  "blockDohCanary": true,
+  "security": {
+    "cnameUncloaking": true,
+    "rebindingGuard": true,
+    "threatDetector": "block",
+    "rateLimitQps": 150
+  },
+  "cache": { "enabled": true, "maxEntries": 20000, "serveStale": true },
+  "queryLogSize": 5000
+}

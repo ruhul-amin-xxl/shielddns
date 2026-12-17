@@ -161,3 +161,74 @@ func TestTCPAndDoHAndRoundRobinUpstreams(t *testing.T) {
 		t.Fatalf("expected round-robin to alternate upstreams, both used %q", addr1)
 	}
 }
+
+func startTCPUpstreamRCode(t *testing.T, rcode uint16, delay time.Duration, answerIP string) (string, func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				var lenBuf [2]byte
+				if _, err := io.ReadFull(c, lenBuf[:]); err != nil {
+					return
+				}
+				pkt := make([]byte, binary.BigEndian.Uint16(lenBuf[:]))
+				if _, err := io.ReadFull(c, pkt); err != nil {
+					return
+				}
+				if delay > 0 {
+					time.Sleep(delay)
+				}
+				req, err := dnsmsg.Parse(pkt)
+				if err != nil || len(req.Questions) == 0 {
+					return
+				}
+				resp := dnsmsg.NewResponse(req, rcode)
+				if answerIP != "" {
+					resp.AddA(req.Questions[0].Name, 60, net.ParseIP(answerIP))
+				}
+				wire, _ := resp.Pack()
+				frame := make([]byte, 2+len(wire))
+				binary.BigEndian.PutUint16(frame[0:2], uint16(len(wire)))
+				copy(frame[2:], wire)
+				_, _ = c.Write(frame)
+			}(conn)
+		}
+	}()
+	return ln.Addr().String(), func() {
+		_ = ln.Close()
+		<-done
+	}
+}
+
+func TestFastestIgnoresInstantRefused(t *testing.T) {
+	refusedAddr, stopRefused := startTCPUpstreamRCode(t, dnsmsg.RCodeRefused, 0, "")
+	defer stopRefused()
+	goodAddr, stopGood := startTCPUpstreamRCode(t, dnsmsg.RCodeNoError, 150*time.Millisecond, "140.82.112.4")
+	defer stopGood()
+
+	res := New([]string{"tcp://" + refusedAddr, "tcp://" + goodAddr}, "fastest", 2*time.Second)
+	q := dnsmsg.NewQuery(0x4242, "github.com", dnsmsg.TypeA)
+	wire, _ := q.Pack()
+	respWire, winner, err := res.Exchange(context.Background(), wire)
+	if err != nil {
+		t.Fatalf("Exchange failed: %v", err)
+	}
+	if winner != "tcp://"+goodAddr {
+		t.Fatalf("instant REFUSED must not win the race, winner=%q", winner)
+	}
+	parsed, err := dnsmsg.Parse(respWire)
+	if err != nil || len(parsed.ExtractIPs()) != 1 || parsed.ExtractIPs()[0].String() != "140.82.112.4" {
+		t.Fatalf("unexpected response: %+v err=%v", parsed, err)
+	}
+}

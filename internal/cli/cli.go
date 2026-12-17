@@ -17,6 +17,7 @@ import (
 	"github.com/ruhul-amin-xxl/shielddns/internal/config"
 	"github.com/ruhul-amin-xxl/shielddns/internal/dnsmsg"
 	"github.com/ruhul-amin-xxl/shielddns/internal/engine"
+	"github.com/ruhul-amin-xxl/shielddns/internal/update"
 	"github.com/ruhul-amin-xxl/shielddns/internal/web"
 )
 
@@ -44,6 +45,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runCheck(rest, stdout, stderr)
 	case "bench":
 		return runBench(rest, stdout, stderr)
+	case "update", "upgrade":
+		return runUpdate(stdout, stderr)
 	case "version", "--version", "-v":
 		fmt.Fprintf(stdout, "shielddns %s\n", Version)
 		return 0
@@ -98,9 +101,10 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 
 	cfg := config.Default()
 	cfg.ConfigPath = cfgPath
-	cfg.Blocklists = []config.BlocklistSource{
-		{Name: "Local Custom List", File: "custom-blocklist.txt", Enabled: true},
-	}
+	// Keep the large default remote feeds and add the local list on top.
+	// (Replacing them here was why a fresh install blocked almost nothing.)
+	cfg.Blocklists = append(cfg.Blocklists,
+		config.BlocklistSource{Name: "Local Custom List", File: "custom-blocklist.txt", Enabled: true})
 	if err := cfg.Save(); err != nil {
 		fmt.Fprintf(stderr, "init failed: %v\n", err)
 		return 1
@@ -117,6 +121,7 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 }
 
 func runServe(args []string, stdout, stderr io.Writer) int {
+	go update.Check(Version, stdout) // auto-update notice, best-effort
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "Path to shielddns.json")
@@ -159,6 +164,20 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Download the remote blocklists before serving, so filtering is at
+	// full strength from the first query instead of only the built-in
+	// starter rules. A failed feed warns but never blocks startup.
+	if hasRemoteBlocklists(cfg) {
+		fmt.Fprintf(stdout, "Syncing remote blocklists...\n")
+		syncCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+		if err := eng.ReloadBlocklists(syncCtx, true); err != nil && ctx.Err() == nil {
+			fmt.Fprintf(stderr, "blocklist sync warning: %v\n", err)
+		}
+		cancel()
+		st := eng.Filter().Stats()
+		fmt.Fprintf(stdout, "Blocklists ready: %d block rules from %d list(s)\n", st.BlockRules, st.LoadedLists)
+	}
 
 	dnsReady := make(chan string, 1)
 	httpReady := make(chan string, 1)
@@ -206,18 +225,52 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "  Prometheus:   http://%s/metrics\n", boundHTTP)
 	fmt.Fprintf(stdout, "  Rules Loaded: %d block, %d allow, %d rewrite\n", fStats.BlockRules, fStats.AllowRules, fStats.RewriteRules)
+	if isLoopbackListen(boundDNS) {
+		fmt.Fprintf(stdout, "  Note: DNS is bound to localhost only, so phones/other devices cannot use it yet.\n")
+		fmt.Fprintf(stdout, "        For network-wide ad blocking run: shielddns run --dns 0.0.0.0:53\n")
+		fmt.Fprintf(stdout, "        then set this machine's LAN IP as the DNS server in your router DHCP settings.\n")
+	}
 	fmt.Fprintf(stdout, "Press Ctrl+C to stop.\n")
 
-	for _, src := range cfg.Blocklists {
-		if src.Enabled && src.URL != "" {
-			go func() {
-				if err := eng.ReloadBlocklists(ctx, true); err != nil && ctx.Err() == nil {
-					fmt.Fprintf(stderr, "remote blocklist sync warning: %v\n", err)
-				}
-			}()
-			break
+	// Auto-update remote blocklists on a ticker (default every 12 hours)
+	// and log a stats line every hour so it is obvious blocking is working.
+	go func() {
+		updateEvery := time.Duration(cfg.BlocklistUpdateHours) * time.Hour
+		if updateEvery <= 0 {
+			updateEvery = 12 * time.Hour
 		}
-	}
+		updateTicker := time.NewTicker(updateEvery)
+		defer updateTicker.Stop()
+		statsTicker := time.NewTicker(time.Hour)
+		defer statsTicker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-updateTicker.C:
+				if !hasRemoteBlocklists(cfg) {
+					continue
+				}
+				syncCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+				err := eng.ReloadBlocklists(syncCtx, true)
+				cancel()
+				st := eng.Filter().Stats()
+				if err != nil && ctx.Err() == nil {
+					fmt.Fprintf(stderr, "[%s] blocklist auto-update warning: %v (rules live: %d)\n",
+						time.Now().Format("2006-01-02 15:04:05"), err, st.BlockRules)
+				} else {
+					fmt.Fprintf(stdout, "[%s] blocklists auto-updated: %d block rules from %d list(s)\n",
+						time.Now().Format("2006-01-02 15:04:05"), st.BlockRules, st.LoadedLists)
+				}
+			case <-statsTicker.C:
+				sum := eng.Analytics().Summary()
+				st := eng.Filter().Stats()
+				fmt.Fprintf(stdout, "[%s] stats: %d queries, %d blocked (%.1f%%), %d block rules loaded\n",
+					time.Now().Format("2006-01-02 15:04:05"),
+					sum.TotalQueries, sum.BlockedQueries, sum.BlockPercent, st.BlockRules)
+			}
+		}
+	}()
 
 	select {
 	case <-ctx.Done():
@@ -310,9 +363,17 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	st := eng.Filter().Stats()
+	remoteFeeds := 0
+	for _, src := range cfg.Blocklists {
+		if src.Enabled && src.URL != "" {
+			remoteFeeds++
+		}
+	}
 	fmt.Fprintf(stdout, "Configuration OK (%s)\n", cfg.ConfigPath)
 	fmt.Fprintf(stdout, "Loaded %d blocklist(s): %d block rules, %d allow rules, %d rewrites, %d upstreams\n",
 		st.LoadedLists, st.BlockRules, st.AllowRules, st.RewriteRules, len(cfg.Upstreams))
+	fmt.Fprintf(stdout, "Remote feeds configured: %d (downloaded on `shielddns run`, auto-updated every %dh)\n",
+		remoteFeeds, cfg.BlocklistUpdateHours)
 	return 0
 }
 
@@ -363,6 +424,24 @@ func runBench(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func hasRemoteBlocklists(cfg *config.Config) bool {
+	for _, src := range cfg.Blocklists {
+		if src.Enabled && src.URL != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func isLoopbackListen(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func tcpLabel(enabled bool) string {
 	if enabled {
 		return "+TCP"
@@ -382,6 +461,7 @@ Commands:
   test <domain>       Trace filter rules, rewrites, services & DGA/tunneling score
   check               Validate configuration and blocklists
   bench               Run local filter & cache throughput benchmark
+  update              Check for a newer ShieldDNS release
   version             Print ShieldDNS version
   help                Show this help message
 
@@ -391,4 +471,20 @@ Examples:
   shielddns test ads.doubleclick.net
   shielddns bench --iterations 200000
 `)
+}
+
+func runUpdate(stdout, stderr io.Writer) int {
+	fmt.Fprintf(stdout, "ShieldDNS %s — checking for updates...\n", Version)
+	info, err := update.Latest()
+	if err != nil {
+		fmt.Fprintf(stderr, "update check failed: %v\n", err)
+		return 1
+	}
+	if update.IsNewer(info.Tag, Version) {
+		fmt.Fprintf(stdout, "New version %s available!\nDownload: %s\n", info.Tag, info.HTMLURL)
+		fmt.Fprintf(stdout, "Windows: shielddns-%s-windows-amd64.exe\nLinux: shielddns-%s-linux-amd64\nAndroid: shielddns-android.apk\n", info.Tag, info.Tag)
+	} else {
+		fmt.Fprintf(stdout, "You are on the latest version (%s). Rules auto-update every 12h.\n", info.Tag)
+	}
+	return 0
 }

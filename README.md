@@ -11,6 +11,29 @@ Inspired by AdGuard Home — engineered with **zero external dependencies**, bui
 
 ---
 
+
+## Download (Windows / Linux / macOS / Android)
+
+Grab the latest from [Releases](https://github.com/ruhul-amin-xxl/shielddns/releases):
+`shielddns-vX.Y.Z-windows-amd64.exe`, `shielddns-vX.Y.Z-linux-amd64`,
+`shielddns-vX.Y.Z-darwin-arm64`, or **`shielddns-android.apk`** for your phone.
+
+One-line install (Linux/macOS): `curl -fsSL https://raw.githubusercontent.com/ruhul-amin-xxl/shielddns/main/scripts/install.sh | sh`
+
+Windows: download the `.exe`, double-click `run-shielddns.bat`, done.
+
+Android: install the APK, tap **START PROTECTION**, allow the VPN prompt.
+It points your phone at ad-blocking DNS (AdGuard by default, or your own
+ShieldDNS PC IP) — no root, no traffic tunnel, near-zero battery use.
+
+## Auto-updates
+
+- **Rules:** blocklists (StevenBlack + AdGuard + oisd, 424k+ rules) refresh
+  automatically every 12 hours, on desktop and Android.
+- **App:** ShieldDNS checks GitHub Releases on start and tells you when a
+  new version is out. Run `shielddns update` anytime (Android checks on launch).
+
+
 ## ShieldDNS vs. AdGuard Home
 
 | Feature | ShieldDNS | AdGuard Home |
@@ -84,6 +107,46 @@ shielddns run
 ```
 
 Open **`http://127.0.0.1:3080/`** for the real-time dashboard!
+
+Out of the box ShieldDNS downloads three large maintained blocklists
+(StevenBlack Hosts, AdGuard DNS Filter, oisd Big — 300,000+ rules combined)
+on startup and re-downloads them every 12 hours
+(`"blocklistUpdateHours": 12`). If a feed fails to download, the others
+still load and a warning is logged. The DoH canary
+(`use-application-dns.net`) is answered with NXDOMAIN
+(`"blockDohCanary": true`) so browsers disable their built-in
+DNS-over-HTTPS instead of bypassing ShieldDNS. Note: DNS blocking cannot
+remove ads served from the same domain as the content itself (for example
+in-app YouTube/Facebook ads) — no DNS blocker can.
+
+### Network-Wide Ad Blocking (LAN Mode)
+
+The default `127.0.0.1:5353` listen address only serves the machine
+ShieldDNS runs on — phones and other devices get no protection until you
+switch to LAN mode:
+
+```bash
+# 1. Listen on all interfaces, standard DNS port (may need sudo/root
+#    on Linux for port 53; or keep 5353 and point clients at it manually)
+shielddns run --dns 0.0.0.0:53 --http 0.0.0.0:3080
+```
+
+2. Give the ShieldDNS machine a fixed LAN IP (DHCP reservation in your
+   router, e.g. `192.168.0.10`).
+3. In your router's **DHCP settings**, set the DNS server handed to
+   clients to that IP (primary: `192.168.0.10`, secondary: leave empty or
+   the same IP — a public secondary like `8.8.8.8` lets clients bypass
+   ad blocking).
+4. Reconnect clients to Wi-Fi so they pick up the new DNS server, then
+   verify on a phone/PC: `dig @192.168.0.10 doubleclick.net` should
+   return `0.0.0.0`, while `dig @192.168.0.10 github.com` resolves
+   normally.
+5. Turn off "Private DNS" (Android) / browser "Secure DNS" (DoH) on
+   clients, or they will bypass ShieldDNS entirely.
+
+A ready-to-edit example is in
+[`shielddns.lan.example.json`](shielddns.lan.example.json) — copy it to
+`shielddns.json` and adjust the listen addresses.
 
 ### Test DNS Queries
 

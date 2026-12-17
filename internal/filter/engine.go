@@ -73,6 +73,7 @@ type Engine struct {
 	clients        []compiledClient
 	remoteCache    map[string]string // URL -> last fetched rules payload
 	loadedLists    int
+	blockDoHCanary bool
 	pausedUntil    time.Time
 	nowFunc        func() time.Time
 }
@@ -111,6 +112,36 @@ func (e *Engine) Reload(ctx context.Context, cfg *config.Config, fetchRemote boo
 		baseDir = filepath.Dir(cfg.ConfigPath)
 	}
 
+	var warnings []string
+
+	// Fetch remote feeds in parallel first (the default feeds are several MB
+	// each; sequential downloads made startup and updates slow). A failed
+	// feed must never abort the reload or drop the other lists: fall back to
+	// the last cached copy, or skip that feed and report a warning.
+	type fetchResult struct {
+		body string
+		err  error
+	}
+	fetched := make(map[string]fetchResult)
+	if fetchRemote {
+		var fetchWG sync.WaitGroup
+		var fetchMu sync.Mutex
+		for _, src := range cfg.Blocklists {
+			if !src.Enabled || src.URL == "" || src.File != "" {
+				continue
+			}
+			fetchWG.Add(1)
+			go func(url string) {
+				defer fetchWG.Done()
+				body, err := downloadRemoteBlocklist(ctx, url)
+				fetchMu.Lock()
+				fetched[url] = fetchResult{body: body, err: err}
+				fetchMu.Unlock()
+			}(src.URL)
+		}
+		fetchWG.Wait()
+	}
+
 	for _, src := range cfg.Blocklists {
 		if !src.Enabled {
 			continue
@@ -129,7 +160,8 @@ func (e *Engine) Reload(ctx context.Context, cfg *config.Config, fetchRemote boo
 			}
 			f, err := os.Open(p)
 			if err != nil {
-				return fmt.Errorf("open blocklist %q (%s): %w", name, p, err)
+				warnings = append(warnings, fmt.Sprintf("open blocklist %q (%s): %v", name, p, err))
+				continue
 			}
 			parseRulesReader(f, name, blocked, allowed, impBlock)
 			_ = f.Close()
@@ -140,11 +172,14 @@ func (e *Engine) Reload(ctx context.Context, cfg *config.Config, fetchRemote boo
 			e.mu.RUnlock()
 
 			if fetchRemote {
-				body, err := downloadRemoteBlocklist(ctx, src.URL)
-				if err != nil {
+				res := fetched[src.URL]
+				body := res.body
+				if res.err != nil {
 					if !hasCached {
-						return fmt.Errorf("fetch blocklist %q (%s): %w", name, src.URL, err)
+						warnings = append(warnings, fmt.Sprintf("fetch blocklist %q (%s): %v", name, src.URL, res.err))
+						continue
 					}
+					warnings = append(warnings, fmt.Sprintf("fetch blocklist %q failed (%v); using cached copy", name, res.err))
 					body = cachedBody
 				} else {
 					e.mu.Lock()
@@ -207,7 +242,13 @@ func (e *Engine) Reload(ctx context.Context, cfg *config.Config, fetchRemote boo
 	e.globalSafe = cfg.Security.SafeSearch
 	e.clients = clients
 	e.loadedLists = loadedLists
+	e.blockDoHCanary = cfg.BlockDoHCanary
 	e.mu.Unlock()
+	if len(warnings) > 0 {
+		// Rules from the feeds that did load are already live; surface the
+		// failures so callers can log them instead of failing silently.
+		return fmt.Errorf("%s", strings.Join(warnings, "; "))
+	}
 	return nil
 }
 
@@ -280,6 +321,13 @@ func (e *Engine) Evaluate(domain string, clientIP string) Decision {
 			Source:  "rewrites",
 			Rewrite: &rwCopy,
 		}
+	}
+
+	// 1b. DoH canary: answering NXDOMAIN for use-application-dns.net tells
+	// Firefox (and other browsers honouring the canary) to disable built-in
+	// DNS-over-HTTPS, so clients cannot bypass ShieldDNS filtering.
+	if e.blockDoHCanary && dom == "use-application-dns.net" {
+		return Decision{Action: ActionBlock, Reason: "doh-canary", Rule: "use-application-dns.net", Source: "doh-guard"}
 	}
 
 	// Check client profile overrides
@@ -496,6 +544,10 @@ func parseRulesReader(r io.Reader, source string, blocked, allowed, impBlock map
 		if strings.Contains(rawLine, "##") || strings.Contains(rawLine, "#@#") {
 			continue
 		}
+		// $badfilter rules disable another rule; they must not block by themselves.
+		if strings.Contains(rawLine, "$badfilter") {
+			continue
+		}
 
 		// Adblock exception rule: @@||example.com^
 		if strings.HasPrefix(rawLine, "@@") {
@@ -560,7 +612,7 @@ func extractRuleDomain(rule string) string {
 }
 
 func sanitizeDomainToken(s string) string {
-	dom := dnsmsg.NormalizeDomain(s)
+	dom := strings.TrimPrefix(dnsmsg.NormalizeDomain(s), ".")
 	if dom == "" || !strings.Contains(dom, ".") || strings.ContainsAny(dom, "* ?/\\|@") {
 		return ""
 	}
@@ -568,7 +620,7 @@ func sanitizeDomainToken(s string) string {
 }
 
 func downloadRemoteBlocklist(ctx context.Context, rawURL string) (string, error) {
-	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -583,7 +635,7 @@ func downloadRemoteBlocklist(ctx context.Context, rawURL string) (string, error)
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("HTTP %d from %s", resp.StatusCode, rawURL)
 	}
-	limited := io.LimitReader(resp.Body, 25*1024*1024) // 25MB safety cap
+	limited := io.LimitReader(resp.Body, 64*1024*1024) // 64MB safety cap
 	data, err := io.ReadAll(limited)
 	if err != nil {
 		return "", err

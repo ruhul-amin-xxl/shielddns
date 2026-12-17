@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -105,5 +106,29 @@ func TestValidateRejectsInvalidConfigs(t *testing.T) {
 				t.Fatalf("expected validation error for %s, got nil", tc.name)
 			}
 		})
+	}
+}
+
+func TestLoadMergesDefaultBlocklistsIntoOldConfig(t *testing.T) {
+	dir := t.TempDir()
+	old := `{"dnsListen":"127.0.0.1:5353","blocklists":[{"name":"Local Custom List","file":"custom-blocklist.txt","enabled":true}]}`
+	if err := os.WriteFile(filepath.Join(dir, DefaultConfigFile), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := 0
+	for _, src := range cfg.Blocklists {
+		if src.Enabled && src.URL != "" {
+			remote++
+		}
+	}
+	if remote < 3 {
+		t.Fatalf("old config should gain default remote feeds, got %d remote of %d lists", remote, len(cfg.Blocklists))
+	}
+	if cfg.BlocklistUpdateHours != 12 || !cfg.BlockDoHCanary {
+		t.Fatalf("expected 12h update + DoH canary defaults, got %dh canary=%v", cfg.BlocklistUpdateHours, cfg.BlockDoHCanary)
 	}
 }
