@@ -12,7 +12,7 @@ $ErrorActionPreference = "Stop"
 $Repo = "ruhul-amin-xxl/shielddns"
 # Pinned fallback if "latest" has no versionless asset yet.
 # Update this on every release.
-$FallbackTag = "v2.0.0"
+$FallbackTag = "v3.0.0"
 
 $Arch = switch ($env:PROCESSOR_ARCHITECTURE) {
     "ARM64" { "arm64" }

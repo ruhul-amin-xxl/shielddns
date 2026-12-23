@@ -12,7 +12,7 @@ set -eu
 REPO="ruhul-amin-xxl/shielddns"
 # Pinned fallback if "latest" has no versionless asset yet.
 # Update this on every release.
-FALLBACK_TAG="v2.0.0"
+FALLBACK_TAG="v3.0.0"
 
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 case "$OS" in
