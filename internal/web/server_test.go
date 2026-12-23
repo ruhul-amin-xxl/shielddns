@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -140,4 +141,96 @@ func TestClientIPFromHTTPTrustsXFFOnlyFromLoopback(t *testing.T) {
 	if got := clientIPFromHTTP(reqLocal); got != "192.168.1.99" {
 		t.Fatalf("expected loopback X-Forwarded-For to be honored, got %q", got)
 	}
+}
+
+func TestExtendedUnifiedDashboardAPIs(t *testing.T) {
+	cfg := config.Default()
+	eng, err := engine.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(NewServer(eng, false).Handler())
+	defer ts.Close()
+
+	// 1. Overview returns 38 services and 10 blocklists
+	ovResp, err := http.Get(ts.URL + "/api/overview")
+	if err != nil || ovResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/overview failed: %v", err)
+	}
+	var ov map[string]any
+	_ = json.NewDecoder(ovResp.Body).Decode(&ov)
+	_ = ovResp.Body.Close()
+
+	catalog, _ := ov["serviceCatalog"].([]any)
+	if len(catalog) != 38 {
+		t.Fatalf("expected exactly 38 services in serviceCatalog, got %d", len(catalog))
+	}
+	lists, _ := ov["blocklists"].([]any)
+	if len(lists) != 10 {
+		t.Fatalf("expected 10 curated default blocklists, got %d", len(lists))
+	}
+
+	// 2. Bulk service toggle (/api/services)
+	svcResp, err := http.Post(ts.URL+"/api/services", "application/json", strings.NewReader(`{"ids":["tiktok","temu"],"blocked":true}`))
+	if err != nil || svcResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/services bulk failed: %v", err)
+	}
+	_ = svcResp.Body.Close()
+	if tr := eng.TestDomain("api.temu.com", "A", "127.0.0.1"); tr.FinalStatus != "blocked" {
+		t.Fatalf("expected temu blocked after /api/services, got %+v", tr)
+	}
+
+	// 3. Blocklists toggle & custom subscription (/api/blocklists)
+	blResp, err := http.Post(ts.URL+"/api/blocklists", "application/json", strings.NewReader(`{"id":"bl-adult","enabled":true}`))
+	if err != nil || blResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/blocklists toggle failed: %v", err)
+	}
+	_ = blResp.Body.Close()
+	if tr := eng.TestDomain("pornhub.com", "A", "127.0.0.1"); tr.FinalStatus != "blocked" {
+		t.Fatalf("expected bl-adult seed domain blocked after enabling list, got %+v", tr)
+	}
+
+	// 4. Devices registration & strictness profile (/api/devices)
+	devResp, err := http.Post(ts.URL+"/api/devices", "application/json", strings.NewReader(`{"name":"Study Tablet","ip":"192.168.1.222","mac":"AA:BB:CC:00:11:22","type":"tablet","profile":"Kids"}`))
+	if err != nil || devResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/devices failed: %v", err)
+	}
+	_ = devResp.Body.Close()
+	if tr := eng.TestDomain("www.google.com", "A", "192.168.1.222"); tr.FinalStatus != "rewritten" {
+		t.Fatalf("expected Kids profile device to enforce SafeSearch, got %+v", tr)
+	}
+
+	// 5. Per-app bypass (/api/apps)
+	appResp, err := http.Post(ts.URL+"/api/apps", "application/json", strings.NewReader(`{"name":"Corp Portal","pkg":"corp.portal.app","category":"Work & VPN","domains":["doubleclick.net"]}`))
+	if err != nil || appResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/apps failed: %v", err)
+	}
+	_ = appResp.Body.Close()
+	if tr := eng.TestDomain("ads.doubleclick.net", "A", "127.0.0.1"); tr.FinalStatus != "allowed" {
+		t.Fatalf("expected bypassed app domain to skip blocklist, got %+v", tr)
+	}
+
+	// 6. Settings: granular SafeSearch & IPv6 disable (/api/settings)
+	setResp, err := http.Post(ts.URL+"/api/settings", "application/json", strings.NewReader(`{"safeSearchMaster":true,"google":true,"youtube":true,"youtubeLevel":"Moderate","ipv6Enabled":false}`))
+	if err != nil || setResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/settings failed: %v", err)
+	}
+	_ = setResp.Body.Close()
+	if tr := eng.TestDomain("www.youtube.com", "A", "127.0.0.1"); tr.Decision.Rewrite == nil || tr.Decision.Rewrite.Answer != "restrictmoderate.youtube.com" {
+		t.Fatalf("expected Moderate YouTube SafeSearch target, got %+v", tr)
+	}
+
+	q6 := dnsmsg.NewQuery(0x99, "example.com", dnsmsg.TypeAAAA)
+	w6, _ := q6.Pack()
+	_, ev6 := eng.HandleDNSWire(context.Background(), w6, "127.0.0.1", "udp")
+	if ev6.Reason != "ipv6-disabled" {
+		t.Fatalf("expected ipv6-disabled NODATA response, got %+v", ev6)
+	}
+
+	// 7. System DNS status endpoint (/api/system/dns)
+	sysResp, err := http.Get(ts.URL + "/api/system/dns")
+	if err != nil || sysResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/system/dns failed: %v", err)
+	}
+	_ = sysResp.Body.Close()
 }
