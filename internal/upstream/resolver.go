@@ -415,3 +415,21 @@ func (r *Resolver) Stats() []Stats {
 	}
 	return out
 }
+
+// ProbeEndpoint sends a single DNS wire probe to rawAddr and returns its round-trip latency in ms.
+func ProbeEndpoint(ctx context.Context, rawAddr string, query []byte, timeout time.Duration) (float64, error) {
+	if timeout <= 0 {
+		timeout = 2500 * time.Millisecond
+	}
+	r := New([]string{rawAddr}, "failover", timeout)
+	if len(r.endpoints) == 0 {
+		return 0, errors.New("invalid upstream endpoint")
+	}
+	start := time.Now()
+	_, _, err := r.Exchange(ctx, query)
+	elapsed := math.Round(float64(time.Since(start).Microseconds())/10.0) / 100.0
+	if err != nil {
+		return elapsed, err
+	}
+	return elapsed, nil
+}
