@@ -167,6 +167,26 @@ func (c *Cache) Flush() {
 	c.order.Init()
 }
 
+// UpdateConfig updates cache settings (enabled flag and max entries) live.
+func (c *Cache) UpdateConfig(cfg config.CacheConfig) {
+	if cfg.MaxEntries <= 0 {
+		cfg.MaxEntries = 10000
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cfg = cfg
+	for c.order.Len() > c.cfg.MaxEntries {
+		back := c.order.Back()
+		if back == nil {
+			break
+		}
+		old := back.Value.(*entry)
+		delete(c.items, old.key)
+		c.order.Remove(back)
+		c.evicts++
+	}
+}
+
 // Stats returns a point-in-time snapshot of cache telemetry.
 func (c *Cache) Stats() Stats {
 	c.mu.Lock()
