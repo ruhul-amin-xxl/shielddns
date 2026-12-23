@@ -7,7 +7,7 @@ import (
 	"github.com/ruhul-amin-xxl/shielddns/internal/cli"
 )
 
-var version = "0.1.0"
+var version = "3.0.0"
 
 func main() {
 	if version != "" {
