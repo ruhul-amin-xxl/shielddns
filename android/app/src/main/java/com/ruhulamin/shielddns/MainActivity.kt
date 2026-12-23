@@ -1,134 +1,280 @@
 package com.ruhulamin.shielddns
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
-import android.view.Gravity
-import android.widget.*
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.Toast
 import org.json.JSONObject
 import java.net.URL
 import kotlin.concurrent.thread
 
-class MainActivity : Activity() {
-    private lateinit var status: TextView
-    private lateinit var stats: TextView
-    private lateinit var dnsInput: EditText
-    private lateinit var toggle: Button
+/**
+ * Unified ShieldDNS v3.0.0 Android Activity:
+ * - Renders the unified 7-theme animated UI (assets/ui.html) inside a hardware-accelerated WebView,
+ *   bridged synchronously in-process to ShieldDnsEngine and ShieldVpnService via ShieldNativeBridge.
+ * - Manages VpnService.prepare() consent, Android 13+ notification permission, foreground VPN lifecycle,
+ *   system bar theme color synchronization, back navigation, and GitHub Releases update checking.
+ */
+class MainActivity : Activity(), AndroidVpnController {
 
+    private lateinit var webView: WebView
+
+    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val prefs = getSharedPreferences("shielddns", MODE_PRIVATE)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(64, 96, 64, 64); setBackgroundColor(Color.parseColor("#0B1220"))
+        ShieldDnsEngine.init(applicationContext)
+
+        val currentTheme = ShieldCatalog.themeById(ShieldDnsEngine.state.value.themeId)
+        applySystemBarColors(currentTheme.bgHex, currentTheme.isDark)
+
+        val container = FrameLayout(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(currentTheme.bgArgb)
         }
-        fun text(s: String, size: Float, color: String = "#E6EDF3") = TextView(this).apply {
-            text = s; textSize = size; setTextColor(Color.parseColor(color)); gravity = Gravity.CENTER
+
+        webView = WebView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(currentTheme.bgArgb)
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = false
+                allowFileAccess = true
+                allowContentAccess = false
+                cacheMode = WebSettings.LOAD_NO_CACHE
+                mediaPlaybackRequiresUserGesture = true
+                setSupportZoom(false)
+                builtInZoomControls = false
+                displayZoomControls = false
+            }
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    pushUiRefresh()
+                }
+            }
+            webChromeClient = WebChromeClient()
+            addJavascriptInterface(JsBridge(), "ShieldNativeBridge")
+            loadUrl("file:///android_asset/ui.html")
         }
-        root.addView(text("🛡 ShieldDNS", 34f))
-        root.addView(text("Block ads on your whole phone.\nOne tap. No root.", 15f, "#8B98A9"))
-        status = text("Protection OFF", 20f, "#F85149"); status.setPadding(0, 64, 0, 16); root.addView(status)
-        toggle = Button(this).apply { text = "START PROTECTION"; textSize = 18f }
-        toggle.setOnClickListener { if (ShieldVpnService.running) stopShield() else startShield() }
-        root.addView(toggle)
-        root.addView(text("\nDNS server (leave default for AdGuard ad-block,\nor enter your ShieldDNS PC IP):", 13f, "#8B98A9"))
-        dnsInput = EditText(this).apply {
-            setText(prefs.getString("dns", ShieldVpnService.DEFAULT_DNS))
-            setTextColor(Color.WHITE); gravity = Gravity.CENTER
-        }
-        root.addView(dnsInput)
-        stats = text("", 14f, "#8B98A9"); stats.setPadding(0, 48, 0, 0); root.addView(stats)
-        val updateBtn = Button(this).apply { text = "CHECK FOR UPDATES" }
-        updateBtn.setOnClickListener { checkUpdate(manual = true) }
-        root.addView(updateBtn)
-        root.addView(text("\nRules auto-update every 12 hours.\nNote: DNS cannot block YouTube/Facebook in-app ads.", 12f, "#5B6B7F"))
-        setContentView(root)
-        refresh(); refreshRules(); checkUpdate(manual = false)
+
+        container.addView(webView)
+        setContentView(container)
+
+        // Background rule refresh & silent release check on launch
+        ShieldDnsEngine.refreshAllBlocklists()
+        checkUpdate(manual = false)
     }
 
-    override fun onResume() { super.onResume(); refresh() }
-
-    private fun refresh() {
-        val on = ShieldVpnService.running
-        status.text = if (on) "🛡 Protection ON" else "Protection OFF"
-        status.setTextColor(Color.parseColor(if (on) "#3FB950" else "#F85149"))
-        toggle.text = if (on) "STOP" else "START PROTECTION"
+    override fun onResume() {
+        super.onResume()
+        ShieldDnsEngine.syncVpnRunning(ShieldVpnService.running)
+        pushUiRefresh()
     }
 
-    private fun startShield() {
-        val dns = dnsInput.text.toString().trim().ifEmpty { ShieldVpnService.DEFAULT_DNS }
-        getSharedPreferences("shielddns", MODE_PRIVATE).edit().putString("dns", dns).apply()
-        val consent = VpnService.prepare(this)
-        if (consent != null) startActivityForResult(consent, 1) else launchVpn(dns)
+    override fun onDestroy() {
+        try {
+            webView.removeJavascriptInterface("ShieldNativeBridge")
+            webView.destroy()
+        } catch (_: Exception) {}
+        super.onDestroy()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (::webView.isInitialized) {
+            webView.evaluateJavascript("Boolean(window.__shieldHandleBack && window.__shieldHandleBack())") { res ->
+                if (res != "true") {
+                    @Suppress("DEPRECATION")
+                    super.onBackPressed()
+                }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            super.onBackPressed()
+        }
+    }
+
+    override fun requestStartVpn() {
+        runOnUiThread {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF_PERMISSION)
+                }
+            }
+            val consentIntent = VpnService.prepare(this)
+            if (consentIntent != null) {
+                @Suppress("DEPRECATION")
+                startActivityForResult(consentIntent, REQ_VPN_CONSENT)
+            } else {
+                launchVpnService()
+            }
+        }
+    }
+
+    override fun requestStopVpn() {
+        runOnUiThread {
+            try {
+                startService(Intent(this, ShieldVpnService::class.java).setAction(ShieldVpnService.ACTION_STOP))
+            } catch (_: Exception) {}
+            ShieldDnsEngine.syncVpnRunning(false)
+            pushUiRefreshDelayed(250L)
+        }
+    }
+
+    override fun requestUpdateCheck(): String {
+        checkUpdate(manual = true)
+        return "Checking GitHub Releases for ShieldDNS updates..."
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 1 && resultCode == RESULT_OK)
-            launchVpn(dnsInput.text.toString().trim().ifEmpty { ShieldVpnService.DEFAULT_DNS })
-    }
-
-    private fun launchVpn(dns: String) {
-        startService(Intent(this, ShieldVpnService::class.java).putExtra(ShieldVpnService.EXTRA_DNS, dns))
-        Thread.sleep(400); refresh()
-        Toast.makeText(this, "ShieldDNS on — ads blocked via $dns", Toast.LENGTH_LONG).show()
-    }
-
-    private fun stopShield() {
-        startService(Intent(this, ShieldVpnService::class.java).setAction(ShieldVpnService.ACTION_STOP))
-        Thread.sleep(300); refresh()
-    }
-
-    /** Count rules in the same feeds the desktop app uses; cached 12h. */
-    private fun refreshRules() {
-        val prefs = getSharedPreferences("shielddns", MODE_PRIVATE)
-        val cached = prefs.getLong("rulesAt", 0); val count = prefs.getInt("rules", 0)
-        if (count > 0) stats.text = "Block rules loaded: %,d".format(count)
-        if (System.currentTimeMillis() - cached < 12 * 3600_000L && count > 0) return
-        thread {
-            try {
-                var total = 0
-                for (url in listOf(
-                    "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
-                    "https://filters.adtidy.org/extension/chromium/filters/1.txt")) {
-                    URL(url).openStream().bufferedReader().useLines { lines ->
-                        total += lines.count { it.isNotBlank() && !it.startsWith("#") && !it.startsWith("!") }
-                    }
-                }
-                prefs.edit().putInt("rules", total).putLong("rulesAt", System.currentTimeMillis()).apply()
-                runOnUiThread { stats.text = "Block rules loaded: %,d (auto-updates every 12h)".format(total) }
-            } catch (_: Exception) { /* offline: keep cached */ }
+        if (requestCode == REQ_VPN_CONSENT && resultCode == RESULT_OK) {
+            launchVpnService()
+        } else if (requestCode == REQ_VPN_CONSENT) {
+            Toast.makeText(this, "VPN permission is required to filter DNS locally.", Toast.LENGTH_SHORT).show()
+            pushUiRefresh()
         }
     }
 
-    /** Auto-update: check GitHub Releases, offer the new APK. */
+    private fun launchVpnService() {
+        val svcIntent = Intent(this, ShieldVpnService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(svcIntent)
+        } else {
+            startService(svcIntent)
+        }
+        ShieldDnsEngine.syncVpnRunning(true)
+        pushUiRefreshDelayed(300L)
+    }
+
+    private fun pushUiRefresh() {
+        if (!::webView.isInitialized) return
+        runOnUiThread {
+            webView.evaluateJavascript("window.__shieldRefreshNow && window.__shieldRefreshNow();", null)
+        }
+    }
+
+    private fun pushUiRefreshDelayed(delayMs: Long) {
+        if (!::webView.isInitialized) return
+        webView.postDelayed({ pushUiRefresh() }, delayMs)
+    }
+
+    private fun applySystemBarColors(bgHex: String, isDark: Boolean) {
+        try {
+            val color = Color.parseColor(bgHex)
+            window.statusBarColor = color
+            window.navigationBarColor = color
+            @Suppress("DEPRECATION")
+            var flags = window.decorView.systemUiVisibility
+            flags = if (!isDark) {
+                flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            } else {
+                flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                flags = if (!isDark) {
+                    flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                } else {
+                    flags and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+                }
+            }
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = flags
+        } catch (_: Exception) {}
+    }
+
     private fun checkUpdate(manual: Boolean) {
         thread {
             try {
-                val json = JSONObject(URL(
-                    "https://api.github.com/repos/ruhul-amin-xxl/shielddns/releases/latest")
-                    .readText())
+                val json = JSONObject(
+                    URL("https://api.github.com/repos/ruhul-amin-xxl/shielddns/releases/latest").readText()
+                )
                 val tag = json.getString("tag_name").removePrefix("v")
-                val newer = tag.split(".").map { it.toIntOrNull() ?: 0 }
-                    .zip(listOf(2, 0, 0)).any { (a, b) -> a > b }
+                val remoteParts = tag.split(".").map { it.toIntOrNull() ?: 0 }
+                val currentParts = listOf(3, 0, 0)
+                var newer = false
+                for (i in 0 until 3) {
+                    val r = remoteParts.getOrElse(i) { 0 }
+                    val c = currentParts[i]
+                    if (r != c) {
+                        newer = r > c
+                        break
+                    }
+                }
                 runOnUiThread {
                     if (newer) {
-                        val apk = json.getJSONArray("assets").let { arr ->
+                        val apkUrl = json.optJSONArray("assets")?.let { arr ->
                             (0 until arr.length()).map { arr.getJSONObject(it) }
-                                .firstOrNull { it.getString("name").endsWith(".apk") }
-                                ?.getString("browser_download_url")
-                        } ?: json.getString("html_url")
-                        Toast.makeText(this, "Update v$tag available — opening download…", Toast.LENGTH_LONG).show()
-                        startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(apk)))
-                    } else if (manual) Toast.makeText(this, "You are on the latest version", Toast.LENGTH_SHORT).show()
+                                .firstOrNull { it.optString("name").endsWith(".apk") }
+                                ?.optString("browser_download_url")
+                        }?.takeIf { it.isNotBlank() } ?: json.optString("html_url")
+                        Toast.makeText(this, "ShieldDNS v$tag available — opening download…", Toast.LENGTH_LONG).show()
+                        if (apkUrl.isNotBlank()) {
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl)))
+                        }
+                    } else if (manual) {
+                        Toast.makeText(this, "ShieldDNS v3.0.0 is up to date", Toast.LENGTH_SHORT).show()
+                    }
                 }
             } catch (_: Exception) {
-                if (manual) runOnUiThread {
-                    Toast.makeText(this, "Update check failed (offline?)", Toast.LENGTH_SHORT).show() }
+                if (manual) {
+                    runOnUiThread {
+                        Toast.makeText(this, "Update check unavailable (offline)", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
+    }
+
+    inner class JsBridge {
+        @JavascriptInterface
+        fun request(method: String?, pathAndQuery: String?, bodyJson: String?): String {
+            return AndroidApiBridge.handleRequest(
+                methodRaw = method ?: "GET",
+                pathAndQuery = pathAndQuery ?: "/api/overview",
+                bodyJson = bodyJson ?: "",
+                vpnController = this@MainActivity
+            )
+        }
+
+        @JavascriptInterface
+        fun onThemeChanged(themeId: String?, bgHex: String?, isDark: Boolean) {
+            if (!themeId.isNullOrBlank()) {
+                ShieldDnsEngine.setTheme(themeId)
+            }
+            if (!bgHex.isNullOrBlank()) {
+                runOnUiThread {
+                    applySystemBarColors(bgHex, isDark)
+                }
+            }
+        }
+    }
+
+    companion object {
+        private const val REQ_VPN_CONSENT = 3001
+        private const val REQ_NOTIF_PERMISSION = 3002
     }
 }
