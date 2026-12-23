@@ -61,6 +61,7 @@ type TimeBucket struct {
 type Summary struct {
 	UptimeSeconds   int64        `json:"uptimeSeconds"`
 	TotalQueries    uint64       `json:"totalQueries"`
+	AllowedQueries  uint64       `json:"allowedQueries"`
 	BlockedQueries  uint64       `json:"blockedQueries"`
 	CachedQueries   uint64       `json:"cachedQueries"`
 	Rewritten       uint64       `json:"rewrittenQueries"`
@@ -79,25 +80,27 @@ type Summary struct {
 
 // Store maintains thread-safe analytics counters, ring-buffer query logs, and security events.
 type Store struct {
-	mu           sync.RWMutex
-	startedAt    time.Time
-	capacity     int
-	events       []QueryEvent
-	threats      []QueryEvent
-	nextID       uint64
-	total        uint64
-	blocked      uint64
-	cached       uint64
-	rewritten    uint64
-	threatCount  uint64
-	cnameBlocked uint64
-	rebindCount  uint64
-	rateLimited  uint64
-	totalLatMs   float64
-	domainCounts map[string]uint64
-	blockCounts  map[string]uint64
-	clientCounts map[string]uint64
-	buckets      map[int64]*TimeBucket
+	mu              sync.RWMutex
+	startedAt       time.Time
+	capacity        int
+	loggingDisabled bool
+	events          []QueryEvent
+	threats         []QueryEvent
+	nextID          uint64
+	total           uint64
+	blocked         uint64
+	cached          uint64
+	rewritten       uint64
+	threatCount     uint64
+	cnameBlocked    uint64
+	rebindCount     uint64
+	rateLimited     uint64
+	totalLatMs      float64
+	domainCounts    map[string]uint64
+	blockCounts     map[string]uint64
+	clientCounts    map[string]uint64
+	clientBlocked   map[string]uint64
+	buckets         map[int64]*TimeBucket
 }
 
 // NewStore creates a new analytics store with a ring buffer of capacity entries.
@@ -106,15 +109,55 @@ func NewStore(capacity int) *Store {
 		capacity = 5000
 	}
 	return &Store{
-		startedAt:    time.Now(),
-		capacity:     capacity,
-		events:       make([]QueryEvent, 0, min(capacity, 512)),
-		threats:      make([]QueryEvent, 0, 128),
-		domainCounts: make(map[string]uint64),
-		blockCounts:  make(map[string]uint64),
-		clientCounts: make(map[string]uint64),
-		buckets:      make(map[int64]*TimeBucket),
+		startedAt:     time.Now(),
+		capacity:      capacity,
+		events:        make([]QueryEvent, 0, min(capacity, 512)),
+		threats:       make([]QueryEvent, 0, 128),
+		domainCounts:  make(map[string]uint64),
+		blockCounts:   make(map[string]uint64),
+		clientCounts:  make(map[string]uint64),
+		clientBlocked: make(map[string]uint64),
+		buckets:       make(map[int64]*TimeBucket),
 	}
+}
+
+// SetLoggingEnabled toggles whether individual query events are stored in the ring buffer.
+func (s *Store) SetLoggingEnabled(enabled bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.loggingDisabled = !enabled
+}
+
+// LoggingEnabled reports whether query event logging is active.
+func (s *Store) LoggingEnabled() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return !s.loggingDisabled
+}
+
+// ClearEvents clears the stored query log ring buffer without resetting aggregate stats.
+func (s *Store) ClearEvents() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = s.events[:0]
+}
+
+// ClientStats returns total and blocked query counts recorded for clientIP.
+func (s *Store) ClientStats(clientIP string) (uint64, uint64) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.clientCounts[clientIP], s.clientBlocked[clientIP]
+}
+
+// AllClientStats returns a snapshot map of clientIP -> [totalQueries, blockedQueries].
+func (s *Store) AllClientStats() map[string][2]uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[string][2]uint64, len(s.clientCounts))
+	for ip, tot := range s.clientCounts {
+		out[ip] = [2]uint64{tot, s.clientBlocked[ip]}
+	}
+	return out
 }
 
 // Record ingests a QueryEvent and updates all aggregates.
@@ -170,17 +213,20 @@ func (s *Store) Record(ev QueryEvent) {
 	}
 	if ev.ClientIP != "" {
 		incrementBoundedCounter(s.clientCounts, ev.ClientIP)
+		if isBlocked {
+			incrementBoundedCounter(s.clientBlocked, ev.ClientIP)
+		}
 	}
 
-	// Ring-buffer query log
-	if len(s.events) < s.capacity {
-		s.events = append(s.events, ev)
-	} else {
-		copy(s.events, s.events[1:])
-		s.events[len(s.events)-1] = ev
+	if !s.loggingDisabled {
+		if len(s.events) < s.capacity {
+			s.events = append(s.events, ev)
+		} else {
+			copy(s.events, s.events[1:])
+			s.events[len(s.events)-1] = ev
+		}
 	}
 
-	// Dedicated security threat feed
 	if ev.Status == StatusCNAMECloaked || ev.Status == StatusRebindBlocked ||
 		ev.Status == StatusThreatBlocked || ev.Status == StatusThreatAlert || ev.Status == StatusRateLimited {
 		if len(s.threats) < 500 {
@@ -191,7 +237,6 @@ func (s *Store) Record(ev QueryEvent) {
 		}
 	}
 
-	// Per-minute timeline bucket (retain last 60 minutes)
 	minKey := ev.Timestamp.Unix() / 60
 	b, ok := s.buckets[minKey]
 	if !ok {
@@ -214,11 +259,17 @@ func (s *Store) Record(ev QueryEvent) {
 
 // QueryLog returns newest-first filtered query events up to limit.
 func (s *Store) QueryLog(search, statusFilter string, limit int) []QueryEvent {
+	return s.QueryLogFiltered(search, statusFilter, "", limit)
+}
+
+// QueryLogFiltered returns newest-first query events filtered by search, status, and DNS record type.
+func (s *Store) QueryLogFiltered(search, statusFilter, qtypeFilter string, limit int) []QueryEvent {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
 	search = strings.ToLower(strings.TrimSpace(search))
 	statusFilter = strings.ToLower(strings.TrimSpace(statusFilter))
+	qtypeFilter = strings.ToUpper(strings.TrimSpace(qtypeFilter))
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -226,20 +277,35 @@ func (s *Store) QueryLog(search, statusFilter string, limit int) []QueryEvent {
 	out := make([]QueryEvent, 0, min(limit, len(s.events)))
 	for i := len(s.events) - 1; i >= 0 && len(out) < limit; i-- {
 		ev := s.events[i]
+		if qtypeFilter != "" && qtypeFilter != "ALL" && strings.ToUpper(ev.QType) != qtypeFilter {
+			continue
+		}
 		if statusFilter != "" && statusFilter != "all" {
-			if statusFilter == "blocked_any" {
+			switch statusFilter {
+			case "blocked_any", "blocked":
 				if ev.Status != StatusBlocked && ev.Status != StatusCNAMECloaked &&
-					ev.Status != StatusRebindBlocked && ev.Status != StatusThreatBlocked {
+					ev.Status != StatusRebindBlocked && ev.Status != StatusThreatBlocked && ev.Status != StatusRateLimited {
 					continue
 				}
-			} else if string(ev.Status) != statusFilter {
-				continue
+			case "cached":
+				if ev.Status != StatusCached && ev.Status != StatusStaleCached {
+					continue
+				}
+			case "allowed":
+				if ev.Status != StatusAllowed && ev.Status != StatusRewritten && ev.Status != StatusThreatAlert {
+					continue
+				}
+			default:
+				if string(ev.Status) != statusFilter {
+					continue
+				}
 			}
 		}
 		if search != "" {
 			if !strings.Contains(strings.ToLower(ev.Domain), search) &&
 				!strings.Contains(strings.ToLower(ev.ClientIP), search) &&
-				!strings.Contains(strings.ToLower(ev.Reason), search) {
+				!strings.Contains(strings.ToLower(ev.Reason), search) &&
+				!strings.Contains(strings.ToLower(ev.Rule), search) {
 				continue
 			}
 		}
@@ -277,7 +343,6 @@ func (s *Store) Summary() Summary {
 		avgLat = math.Round((s.totalLatMs/float64(s.total))*100) / 100
 	}
 
-	// Build last 24 minute timeline ordered chronologically
 	nowMin := time.Now().Unix() / 60
 	timeline := make([]TimeBucket, 0, 24)
 	for m := nowMin - 23; m <= nowMin; m++ {
@@ -288,9 +353,15 @@ func (s *Store) Summary() Summary {
 		}
 	}
 
+	allowed := uint64(0)
+	if s.total > s.blocked {
+		allowed = s.total - s.blocked
+	}
+
 	return Summary{
 		UptimeSeconds:   int64(time.Since(s.startedAt).Seconds()),
 		TotalQueries:    s.total,
+		AllowedQueries:  allowed,
 		BlockedQueries:  s.blocked,
 		CachedQueries:   s.cached,
 		Rewritten:       s.rewritten,
@@ -326,6 +397,7 @@ func (s *Store) Reset() {
 	s.domainCounts = make(map[string]uint64)
 	s.blockCounts = make(map[string]uint64)
 	s.clientCounts = make(map[string]uint64)
+	s.clientBlocked = make(map[string]uint64)
 	s.buckets = make(map[int64]*TimeBucket)
 }
 
@@ -399,8 +471,6 @@ func topN(m map[string]uint64, n int) []TopItem {
 
 const maxTrackedCounterKeys = 10000
 
-// incrementBoundedCounter bounds cardinality under high-entropy DGA / random-subdomain floods
-// while preserving heavy-hitter accuracy for top-N metrics.
 func incrementBoundedCounter(m map[string]uint64, key string) {
 	if _, exists := m[key]; exists {
 		m[key]++
