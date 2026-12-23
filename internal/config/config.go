@@ -24,10 +24,16 @@ type RewriteRule struct {
 
 // BlocklistSource describes a local file or remote HTTP(S) blocklist feed.
 type BlocklistSource struct {
-	Name    string `json:"name"`
-	URL     string `json:"url,omitempty"`
-	File    string `json:"file,omitempty"`
-	Enabled bool   `json:"enabled"`
+	ID          string `json:"id,omitempty"`
+	Name        string `json:"name"`
+	Category    string `json:"category,omitempty"`
+	Description string `json:"description,omitempty"`
+	URL         string `json:"url,omitempty"`
+	File        string `json:"file,omitempty"`
+	Enabled     bool   `json:"enabled"`
+	Custom      bool   `json:"custom,omitempty"`
+	Domains     int    `json:"domains,omitempty"`
+	Updated     string `json:"updated,omitempty"`
 }
 
 // ScheduleRule blocks listed services during a daily HH:MM–HH:MM window.
@@ -39,10 +45,16 @@ type ScheduleRule struct {
 	Enabled  bool     `json:"enabled"`
 }
 
-// ClientProfile applies per-IP or per-CIDR overrides.
+// ClientProfile applies per-IP or per-CIDR device policies and overrides.
 type ClientProfile struct {
+	ID              string         `json:"id,omitempty"`
 	Name            string         `json:"name"`
 	CIDRs           []string       `json:"cidrs"` // IP or CIDR e.g. "192.168.1.50" or "192.168.1.0/24"
+	MAC             string         `json:"mac,omitempty"`
+	Type            string         `json:"type,omitempty"`    // desktop, laptop, phone, tv, tablet, console, server, iot
+	Online          *bool          `json:"online,omitempty"`  // nil defaults to true
+	Profile         string         `json:"profile,omitempty"` // "Off", "Standard", "Strict", "Kids"
+	DailyLimit      int            `json:"dailyLimit,omitempty"`
 	SafeSearch      bool           `json:"safeSearch,omitempty"`
 	BlockedServices []string       `json:"blockedServices,omitempty"`
 	Schedules       []ScheduleRule `json:"schedules,omitempty"`
@@ -50,18 +62,34 @@ type ClientProfile struct {
 	RateLimitQPS    int            `json:"rateLimitQps,omitempty"`
 }
 
-// SecurityConfig controls advanced threat shields.
+// AppBypass configures split-DNS filtering bypass for an application and its associated domains.
+type AppBypass struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Package  string   `json:"pkg"`
+	Category string   `json:"category"`
+	Bypass   bool     `json:"bypass"`
+	Custom   bool     `json:"custom,omitempty"`
+	Note     string   `json:"note,omitempty"`
+	Domains  []string `json:"domains,omitempty"`
+}
+
+// SecurityConfig controls advanced threat shields and SafeSearch enforcement.
 type SecurityConfig struct {
-	CNAMEUncloaking   bool     `json:"cnameUncloaking"`
-	RebindingGuard    bool     `json:"rebindingGuard"`
-	RebindingExempt   []string `json:"rebindingExempt,omitempty"`
-	ThreatDetector    string   `json:"threatDetector"` // "off", "alert", "block"
-	EntropyThreshold  float64  `json:"entropyThreshold"`
-	MaxSubdomainDepth int      `json:"maxSubdomainDepth"`
-	MaxLabelLength    int      `json:"maxLabelLength"`
-	SafeSearch        bool     `json:"safeSearch"`
-	RateLimitQPS      int      `json:"rateLimitQps"`
-	WebhookURL        string   `json:"webhookUrl,omitempty"`
+	CNAMEUncloaking   bool            `json:"cnameUncloaking"`
+	RebindingGuard    bool            `json:"rebindingGuard"`
+	RebindingExempt   []string        `json:"rebindingExempt,omitempty"`
+	ThreatDetector    string          `json:"threatDetector"` // "off", "alert", "block"
+	EntropyThreshold  float64         `json:"entropyThreshold"`
+	MaxSubdomainDepth int             `json:"maxSubdomainDepth"`
+	MaxLabelLength    int             `json:"maxLabelLength"`
+	SafeSearch        bool            `json:"safeSearch"`
+	SafeSearchEngines map[string]bool `json:"safeSearchEngines,omitempty"`
+	YouTubeMode       string          `json:"youtubeMode,omitempty"` // "Strict", "Moderate"
+	EnableDNSSEC      bool            `json:"enableDnssec"`
+	EnableECS         bool            `json:"enableEcs"`
+	RateLimitQPS      int             `json:"rateLimitQps"`
+	WebhookURL        string          `json:"webhookUrl,omitempty"`
 }
 
 // CacheConfig controls the DNS response cache.
@@ -84,7 +112,9 @@ type Config struct {
 	UpstreamStrategy string            `json:"upstreamStrategy"` // "fastest", "failover", "round-robin"
 	Upstreams        []string          `json:"upstreams"`
 	UpstreamTimeout  int               `json:"upstreamTimeoutMs"`
-	BlockMode        string            `json:"blockMode"` // "null-ip", "nxdomain", "refused"
+	FallbackEnabled  bool              `json:"fallbackEnabled"`
+	FallbackUpstream string            `json:"fallbackUpstream,omitempty"`
+	BlockMode        string            `json:"blockMode"` // "null-ip", "nxdomain", "refused", "block-page"
 	BuiltInLists     bool              `json:"builtInLists"`
 	Blocklists       []BlocklistSource `json:"blocklists,omitempty"`
 	// BlocklistUpdateHours is how often remote blocklists are re-downloaded (default 12).
@@ -96,22 +126,118 @@ type Config struct {
 	BlockedServices []string        `json:"blockedServices,omitempty"`
 	Rewrites        []RewriteRule   `json:"rewrites,omitempty"`
 	Clients         []ClientProfile `json:"clients,omitempty"`
+	Apps            []AppBypass     `json:"apps,omitempty"`
 	Schedules       []ScheduleRule  `json:"schedules,omitempty"`
 	Security        SecurityConfig  `json:"security"`
 	Cache           CacheConfig     `json:"cache"`
+	CacheSizePreset string          `json:"cacheSizePreset,omitempty"` // "32 MB", "64 MB", "128 MB", "256 MB"
 	QueryLogSize    int             `json:"queryLogSize"`
+	DisableQueryLog bool            `json:"disableQueryLog,omitempty"`
+	LogRetention    string          `json:"logRetention,omitempty"` // "24h", "7d", "30d"
+	DisableIPv6     bool            `json:"disableIpv6,omitempty"`
+	ThemeID         string          `json:"themeId,omitempty"` // "midnight", "ocean", "forest", "sunset", "violet", "slate-light", "sand-light"
 
 	ConfigPath string `json:"-"`
 }
 
-// DefaultBlocklists returns the large maintained remote feeds enabled out of
-// the box. Without these ShieldDNS only has the ~81-rule built-in starter
-// list, which lets most ad/tracker domains through.
+func boolPtr(b bool) *bool { return &b }
+
+// DefaultBlocklists returns the 10 curated blocklists shared across ShieldDNS platforms
+// (preserving StevenBlack Hosts, AdGuard DNS Filter, and oisd Big among the active feeds).
 func DefaultBlocklists() []BlocklistSource {
 	return []BlocklistSource{
-		{Name: "StevenBlack Hosts", URL: "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts", Enabled: true},
-		{Name: "AdGuard DNS Filter", URL: "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt", Enabled: true},
-		{Name: "oisd Big", URL: "https://big.oisd.nl/domainswild", Enabled: true},
+		{
+			ID: "bl-ads", Name: "ShieldDNS Core Ads & Adware", Category: "Ads",
+			URL:         "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt",
+			Description: "Blocks banner networks, pop-unders, video pre-roll ad servers, and mobile SDK ads (AdGuard DNS Filter).",
+			Domains:     142850, Updated: "Auto-sync (12h)", Enabled: true,
+		},
+		{
+			ID: "bl-trackers", Name: "Cross-Site Trackers & Telemetry", Category: "Trackers",
+			URL:         "https://big.oisd.nl/domainswild",
+			Description: "Stops behavioral fingerprinting, session replay beacons, and OS analytics (oisd Big).",
+			Domains:     98420, Updated: "Auto-sync (12h)", Enabled: true,
+		},
+		{
+			ID: "bl-malware", Name: "Malware & Ransomware Hosts", Category: "Malware",
+			URL:         "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
+			Description: "Blocks known command-and-control servers, exploit kits, and payload droppers (StevenBlack Hosts).",
+			Domains:     64310, Updated: "Auto-sync (12h)", Enabled: true,
+		},
+		{
+			ID: "bl-phishing", Name: "Phishing & Credential Fraud", Category: "Phishing",
+			URL:         "https://phishing.army/download/phishing_army_blocklist.txt",
+			Description: "Protects against lookalike banking domains and fake login portals.",
+			Domains:     51900, Updated: "Auto-sync (12h)", Enabled: true,
+		},
+		{
+			ID: "bl-crypto", Name: "Cryptojacking & Mining Pools", Category: "Crypto-Mining",
+			URL:         "https://raw.githubusercontent.com/hoshsadiq/adblock-nocoin-list/master/hosts.txt",
+			Description: "Prevents browser-based coin miners and unauthorized stratum pool connections.",
+			Domains:     19480, Updated: "Auto-sync (12h)", Enabled: true,
+		},
+		{
+			ID: "bl-iot", Name: "Smart TV & IoT Telemetry", Category: "Trackers",
+			URL:         "https://raw.githubusercontent.com/Perflyst/PiHoleBlocklist/master/SmartTV.txt",
+			Description: "Silences automatic content recognition (ACR) beacons on smart TVs and appliances.",
+			Domains:     16920, Updated: "Auto-sync (12h)", Enabled: true,
+		},
+		{
+			ID: "bl-adult", Name: "Adult & Explicit Domains", Category: "Adult",
+			URL:         "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn-only/hosts",
+			Description: "Comprehensive blocklist covering explicit content hosts and adult networks.",
+			Domains:     185600, Updated: "On demand", Enabled: false,
+		},
+		{
+			ID: "bl-gambling", Name: "Gambling & Sportsbooks", Category: "Gambling",
+			URL:         "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/gambling-only/hosts",
+			Description: "Blocks online casinos, betting exchanges, and unregulated lottery portals.",
+			Domains:     34250, Updated: "On demand", Enabled: false,
+		},
+		{
+			ID: "bl-social", Name: "Social Widgets & Like Pixels", Category: "Social",
+			URL:         "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/social-only/hosts",
+			Description: "Removes embedded social comment trackers and cross-site share widgets.",
+			Domains:     28740, Updated: "On demand", Enabled: false,
+		},
+		{
+			ID: "bl-scam", Name: "Newly Registered Threat Domains", Category: "Threat Intel",
+			URL:         "https://urlhaus.abuse.ch/downloads/hostfile/",
+			Description: "Filters disposable spam, malware distribution hosts, and high-risk domains.",
+			Domains:     43150, Updated: "Auto-sync (12h)", Enabled: true,
+		},
+	}
+}
+
+// DefaultDevices returns starter LAN device profiles used when initializing client policies.
+func DefaultDevices() []ClientProfile {
+	return []ClientProfile{
+		{ID: "dev-1", Name: "Workstation Pro", CIDRs: []string{"192.168.1.101"}, MAC: "A4:83:E7:2B:91:04", Type: "desktop", Online: boolPtr(true), Profile: "Standard"},
+		{ID: "dev-2", Name: "Studio Ultrabook", CIDRs: []string{"192.168.1.102"}, MAC: "F0:18:98:4C:12:8A", Type: "laptop", Online: boolPtr(true), Profile: "Standard"},
+		{ID: "dev-3", Name: "Primary Smartphone", CIDRs: []string{"192.168.1.103"}, MAC: "3C:22:FB:89:41:D2", Type: "phone", Online: boolPtr(true), Profile: "Strict", DailyLimit: 35000},
+		{ID: "dev-4", Name: "Living Room 4K TV", CIDRs: []string{"192.168.1.104"}, MAC: "70:56:81:9E:30:11", Type: "tv", Online: boolPtr(true), Profile: "Strict", DailyLimit: 25000, Schedules: []ScheduleRule{{Name: "Bedtime", Start: "00:00", End: "06:00", Enabled: true}}},
+		{ID: "dev-5", Name: "Learning Tablet", CIDRs: []string{"192.168.1.105"}, MAC: "D8:BB:2C:74:05:E9", Type: "tablet", Online: boolPtr(true), Profile: "Kids", SafeSearch: true, DailyLimit: 15000, Schedules: []ScheduleRule{{Name: "Bedtime", Start: "20:30", End: "07:00", Services: []string{"youtube", "tiktok", "roblox"}, Enabled: true}}},
+		{ID: "dev-6", Name: "Media Game Console", CIDRs: []string{"192.168.1.106"}, MAC: "58:CB:52:1A:67:F3", Type: "console", Online: boolPtr(false), Profile: "Standard", DailyLimit: 20000, Schedules: []ScheduleRule{{Name: "Bedtime", Start: "22:30", End: "07:00", Enabled: true}}},
+		{ID: "dev-7", Name: "Home Storage NAS", CIDRs: []string{"192.168.1.107"}, MAC: "00:11:32:AD:84:C0", Type: "server", Online: boolPtr(true), Profile: "Off", BypassBlocking: true},
+		{ID: "dev-8", Name: "Kitchen Smart Hub", CIDRs: []string{"192.168.1.108"}, MAC: "B4:F1:DA:39:22:7B", Type: "iot", Online: boolPtr(false), Profile: "Strict", DailyLimit: 8000},
+	}
+}
+
+// DefaultApps returns the default split-DNS application bypass list.
+func DefaultApps() []AppBypass {
+	return []AppBypass{
+		{ID: "app-1", Name: "National Banking Suite", Package: "com.bank.secureclient", Category: "Banking", Bypass: true, Note: "Prevents strict TLS certificate pinning failures", Domains: []string{"secure-banking-api.net"}},
+		{ID: "app-2", Name: "VaultPay Mobile Wallet", Package: "com.vaultpay.wallet", Category: "Banking", Bypass: true, Note: "Direct payment gateway DNS resolution", Domains: []string{"api.vaultpay.io"}},
+		{ID: "app-3", Name: "Corporate WireGuard VPN", Package: "com.wireguard.tunnel", Category: "Work & VPN", Bypass: true, Note: "Allows internal split-horizon enterprise domains", Domains: []string{"vpn.corp-gateway.internal"}},
+		{ID: "app-4", Name: "Enterprise SSO Authenticator", Package: "com.sso.authagent", Category: "Work & VPN", Bypass: false, Note: "Zero-trust identity token verification service", Domains: []string{"login.sso-provider.com"}},
+		{ID: "app-5", Name: "Remote Workstation Client", Package: "com.rdp.workstation", Category: "Work & VPN", Bypass: false, Note: "Low-latency remote desktop session broker", Domains: []string{"broker.rdp-cloud.net"}},
+		{ID: "app-6", Name: "Chromium Developer Build", Package: "org.chromium.browser", Category: "Browsers", Bypass: false, Note: "Web testing browser with standard DNS filtering"},
+		{ID: "app-7", Name: "Firefox Nightly", Package: "org.mozilla.nightly", Category: "Browsers", Bypass: false, Note: "Secondary browser obeying network DNS rules"},
+		{ID: "app-8", Name: "Cinema 4K Stream Player", Package: "tv.cinema.streamapp", Category: "Streaming", Bypass: false, Note: "DRM license check & CDN manifest lookups"},
+		{ID: "app-9", Name: "Lossless Hi-Fi Audio", Package: "audio.hifi.desktop", Category: "Streaming", Bypass: false, Note: "FLAC media streaming endpoints"},
+		{ID: "app-10", Name: "Anti-Cheat Kernel Bootstrap", Package: "gg.anticheat.guard", Category: "Gaming", Bypass: true, Note: "Whitelisted so multiplayer heartbeat checks never drop", Domains: []string{"heartbeat.anticheat-guard.gg"}},
+		{ID: "app-11", Name: "Cloud Game Streamer", Package: "gg.cloudplay.client", Category: "Gaming", Bypass: false, Note: "WebRTC stun/turn discovery lookups"},
+		{ID: "app-12", Name: "System Firmware Updater", Package: "sys.os.fwupdater", Category: "System", Bypass: true, Note: "Guarantees OS security patch delivery", Domains: []string{"updates.os-firmware.org"}},
 	}
 }
 
@@ -130,11 +256,15 @@ func Default() *Config {
 			"udp://1.1.1.1:53",
 		},
 		UpstreamTimeout:      4000,
+		FallbackEnabled:      true,
+		FallbackUpstream:     "udp://9.9.9.9:53",
 		BlockMode:            "null-ip",
 		BuiltInLists:         true,
 		Blocklists:           DefaultBlocklists(),
 		BlocklistUpdateHours: 12,
 		BlockDoHCanary:       true,
+		Clients:              DefaultDevices(),
+		Apps:                 DefaultApps(),
 		Rewrites: []RewriteRule{
 			{Domain: "shield.local", Type: "A", Answer: "127.0.0.1", TTL: 300},
 		},
@@ -147,6 +277,9 @@ func Default() *Config {
 			MaxSubdomainDepth: 7,
 			MaxLabelLength:    48,
 			SafeSearch:        false,
+			YouTubeMode:       "Strict",
+			EnableDNSSEC:      true,
+			EnableECS:         false,
 			RateLimitQPS:      150,
 		},
 		Cache: CacheConfig{
@@ -157,7 +290,9 @@ func Default() *Config {
 			ServeStale:      true,
 			StaleTTLSeconds: 3600,
 		},
-		QueryLogSize: 5000,
+		CacheSizePreset: "128 MB",
+		QueryLogSize:    5000,
+		LogRetention:    "7d",
 	}
 }
 
@@ -190,17 +325,23 @@ func Load(workDir, explicitPath string) (*Config, error) {
 		return nil, fmt.Errorf("parse config %q: %w", target, err)
 	}
 	cfg.ConfigPath = target
-	// Older configs (created by `shielddns init`) only listed the local
-	// custom list, so almost no ads were blocked. Merge in any missing
-	// default remote feeds; a feed present but disabled stays disabled.
+	// Merge in any missing default remote feeds; a feed present but disabled stays disabled.
 	have := make(map[string]bool, len(cfg.Blocklists))
 	for _, src := range cfg.Blocklists {
-		have[src.URL] = true
+		if src.URL != "" {
+			have[src.URL] = true
+		}
+		if src.ID != "" {
+			have[src.ID] = true
+		}
 	}
 	for _, def := range DefaultBlocklists() {
-		if !have[def.URL] {
+		if !have[def.URL] && !have[def.ID] {
 			cfg.Blocklists = append(cfg.Blocklists, def)
 		}
+	}
+	if len(cfg.Apps) == 0 {
+		cfg.Apps = DefaultApps()
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -228,7 +369,7 @@ func (c *Config) Save() error {
 	return os.Rename(tmp, c.ConfigPath)
 }
 
-// Clone returns a deep copy of Config so callers cannot race on shared slices.
+// Clone returns a deep copy of Config so callers cannot race on shared slices or maps.
 func (c *Config) Clone() *Config {
 	if c == nil {
 		return nil
@@ -240,6 +381,23 @@ func (c *Config) Clone() *Config {
 	cp.BlockedServices = append([]string(nil), c.BlockedServices...)
 	cp.Rewrites = append([]RewriteRule(nil), c.Rewrites...)
 	cp.Security.RebindingExempt = append([]string(nil), c.Security.RebindingExempt...)
+
+	if c.Security.SafeSearchEngines != nil {
+		cp.Security.SafeSearchEngines = make(map[string]bool, len(c.Security.SafeSearchEngines))
+		for k, v := range c.Security.SafeSearchEngines {
+			cp.Security.SafeSearchEngines[k] = v
+		}
+	}
+
+	if len(c.Apps) > 0 {
+		cp.Apps = make([]AppBypass, len(c.Apps))
+		for i, app := range c.Apps {
+			app.Domains = append([]string(nil), app.Domains...)
+			cp.Apps[i] = app
+		}
+	} else {
+		cp.Apps = nil
+	}
 
 	if len(c.Schedules) > 0 {
 		cp.Schedules = make([]ScheduleRule, len(c.Schedules))
@@ -256,6 +414,10 @@ func (c *Config) Clone() *Config {
 		for i, cl := range c.Clients {
 			cl.CIDRs = append([]string(nil), cl.CIDRs...)
 			cl.BlockedServices = append([]string(nil), cl.BlockedServices...)
+			if cl.Online != nil {
+				v := *cl.Online
+				cl.Online = &v
+			}
 			if len(cl.Schedules) > 0 {
 				cl.Schedules = make([]ScheduleRule, len(cl.Schedules))
 				for j, sc := range c.Clients[i].Schedules {
@@ -286,9 +448,9 @@ func (c *Config) Validate() error {
 		c.BlockMode = "null-ip"
 	}
 	switch c.BlockMode {
-	case "null-ip", "nxdomain", "refused":
+	case "null-ip", "nxdomain", "refused", "block-page":
 	default:
-		return fmt.Errorf("invalid blockMode %q (expected null-ip, nxdomain, or refused)", c.BlockMode)
+		return fmt.Errorf("invalid blockMode %q (expected null-ip, nxdomain, refused, or block-page)", c.BlockMode)
 	}
 
 	if c.Security.ThreatDetector == "" {
