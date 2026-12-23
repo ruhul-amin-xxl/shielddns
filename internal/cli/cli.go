@@ -8,8 +8,10 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"syscall"
 	"time"
@@ -17,12 +19,13 @@ import (
 	"github.com/ruhul-amin-xxl/shielddns/internal/config"
 	"github.com/ruhul-amin-xxl/shielddns/internal/dnsmsg"
 	"github.com/ruhul-amin-xxl/shielddns/internal/engine"
+	"github.com/ruhul-amin-xxl/shielddns/internal/sysdns"
 	"github.com/ruhul-amin-xxl/shielddns/internal/update"
 	"github.com/ruhul-amin-xxl/shielddns/internal/web"
 )
 
 // Version is set via ldflags at release build time.
-var Version = "0.1.0"
+var Version = "3.0.0"
 
 // Run executes the ShieldDNS CLI and returns an exit code.
 func Run(args []string, stdout, stderr io.Writer) int {
@@ -38,7 +41,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case "init":
 		return runInit(rest, stdout, stderr)
 	case "run", "start", "serve":
-		return runServe(rest, stdout, stderr)
+		return runServe(rest, false, stdout, stderr)
+	case "desktop", "gui", "tray":
+		return runServe(rest, true, stdout, stderr)
 	case "test", "trace":
 		return runTest(rest, stdout, stderr)
 	case "check", "validate":
@@ -101,10 +106,15 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 
 	cfg := config.Default()
 	cfg.ConfigPath = cfgPath
-	// Keep the large default remote feeds and add the local list on top.
-	// (Replacing them here was why a fresh install blocked almost nothing.)
 	cfg.Blocklists = append(cfg.Blocklists,
-		config.BlocklistSource{Name: "Local Custom List", File: "custom-blocklist.txt", Enabled: true})
+		config.BlocklistSource{
+			ID:          "bl-local",
+			Name:        "Local Custom List",
+			Category:    "Custom",
+			Description: "Local custom filter rules in custom-blocklist.txt.",
+			File:        "custom-blocklist.txt",
+			Enabled:     true,
+		})
 	if err := cfg.Save(); err != nil {
 		fmt.Fprintf(stderr, "init failed: %v\n", err)
 		return 1
@@ -120,15 +130,17 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func runServe(args []string, stdout, stderr io.Writer) int {
-	go update.Check(Version, stdout) // auto-update notice, best-effort
+func runServe(args []string, openUIByDefault bool, stdout, stderr io.Writer) int {
+	go update.Check(Version, stdout)
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "Path to shielddns.json")
-	dnsAddr := fs.String("dns", "", "Override DNS listen address (e.g. 0.0.0.0:53)")
+	dnsAddr := fs.String("dns", "", "Override DNS listen address (e.g. 127.0.0.1:53 or 0.0.0.0:53)")
 	httpAddr := fs.String("http", "", "Override HTTP dashboard & DoH address (e.g. 127.0.0.1:3080)")
 	noTCP := fs.Bool("no-tcp", false, "Disable TCP DNS listener")
 	noDoH := fs.Bool("no-doh", false, "Disable DNS-over-HTTPS endpoint")
+	setSysDNS := fs.Bool("set-system-dns", false, "Set active Windows network adapter DNS to ShieldDNS (requires Administrator & port 53; restores on exit)")
+	openBrowser := fs.Bool("open-browser", openUIByDefault, "Open the ShieldDNS web dashboard automatically in the default browser")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -138,6 +150,14 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "getwd error: %v\n", err)
 		return 1
 	}
+
+	if openUIByDefault && *cfgPath == "" {
+		defaultCfg := filepath.Join(cwd, config.DefaultConfigFile)
+		if _, statErr := os.Stat(defaultCfg); os.IsNotExist(statErr) {
+			_ = runInit(nil, stdout, stderr)
+		}
+	}
+
 	cfg, err := config.Load(cwd, *cfgPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "config error: %v\n", err)
@@ -165,9 +185,6 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Download the remote blocklists before serving, so filtering is at
-	// full strength from the first query instead of only the built-in
-	// starter rules. A failed feed warns but never blocks startup.
 	if hasRemoteBlocklists(cfg) {
 		fmt.Fprintf(stdout, "Syncing remote blocklists...\n")
 		syncCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
@@ -178,6 +195,15 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		st := eng.Filter().Stats()
 		fmt.Fprintf(stdout, "Blocklists ready: %d block rules from %d list(s)\n", st.BlockRules, st.LoadedLists)
 	}
+
+	sysMgr := sysdns.NewManager(cfg.DNSListen)
+	defer func() {
+		if st, rerr := sysMgr.Restore(); rerr != nil {
+			fmt.Fprintf(stderr, "warning: failed to restore Windows adapter DNS: %v\n", rerr)
+		} else if st.AdapterName != "" {
+			fmt.Fprintf(stdout, "Restored Windows network adapter DNS (%s).\n", st.AdapterName)
+		}
+	}()
 
 	dnsReady := make(chan string, 1)
 	httpReady := make(chan string, 1)
@@ -192,7 +218,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		}
 	}()
 
-	webSrv := web.NewServer(eng, true)
+	webSrv := web.NewServer(eng, true).WithSysDNS(sysMgr)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -211,29 +237,41 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 			return 1
 		case a := <-dnsReady:
 			boundDNS = a
+			sysMgr.UpdateListenAddr(boundDNS)
 		case a := <-httpReady:
 			boundHTTP = a
 		}
 	}
 
+	if *setSysDNS {
+		st, serr := sysMgr.Apply()
+		if serr != nil {
+			fmt.Fprintf(stderr, "system DNS warning: %v\n", serr)
+		} else {
+			fmt.Fprintf(stdout, "  System DNS:   %s -> %s (auto-restores on exit)\n", st.AdapterName, st.AppliedDNS)
+		}
+	}
+
+	dashURL := fmt.Sprintf("http://%s/", dashboardBrowserHost(boundHTTP))
 	fStats := eng.Filter().Stats()
 	fmt.Fprintf(stdout, "ShieldDNS %s running!\n", Version)
 	fmt.Fprintf(stdout, "  DNS (UDP%s): %s\n", tcpLabel(cfg.EnableTCP), boundDNS)
-	fmt.Fprintf(stdout, "  Dashboard:    http://%s/\n", boundHTTP)
+	fmt.Fprintf(stdout, "  Dashboard:    %s\n", dashURL)
 	if cfg.EnableDoH {
-		fmt.Fprintf(stdout, "  DoH Endpoint: http://%s/dns-query\n", boundHTTP)
+		fmt.Fprintf(stdout, "  DoH Endpoint: %sdns-query\n", dashURL)
 	}
-	fmt.Fprintf(stdout, "  Prometheus:   http://%s/metrics\n", boundHTTP)
+	fmt.Fprintf(stdout, "  Prometheus:   %smetrics\n", dashURL)
 	fmt.Fprintf(stdout, "  Rules Loaded: %d block, %d allow, %d rewrite\n", fStats.BlockRules, fStats.AllowRules, fStats.RewriteRules)
 	if isLoopbackListen(boundDNS) {
-		fmt.Fprintf(stdout, "  Note: DNS is bound to localhost only, so phones/other devices cannot use it yet.\n")
-		fmt.Fprintf(stdout, "        For network-wide ad blocking run: shielddns run --dns 0.0.0.0:53\n")
-		fmt.Fprintf(stdout, "        then set this machine's LAN IP as the DNS server in your router DHCP settings.\n")
+		fmt.Fprintf(stdout, "  Note: DNS is bound to localhost. For Windows system-wide blocking run as Admin:\n")
+		fmt.Fprintf(stdout, "        shielddns desktop --dns 127.0.0.1:53 --set-system-dns\n")
 	}
-	fmt.Fprintf(stdout, "Press Ctrl+C to stop.\n")
+	fmt.Fprintf(stdout, "Press Ctrl+C to stop (restores system DNS if enabled).\n")
 
-	// Auto-update remote blocklists on a ticker (default every 12 hours)
-	// and log a stats line every hour so it is obvious blocking is working.
+	if *openBrowser {
+		launchBrowser(dashURL)
+	}
+
 	go func() {
 		updateEvery := time.Duration(cfg.BlocklistUpdateHours) * time.Hour
 		if updateEvery <= 0 {
@@ -284,6 +322,30 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	wg.Wait()
 	fmt.Fprintf(stdout, "ShieldDNS stopped cleanly.\n")
 	return 0
+}
+
+func dashboardBrowserHost(bound string) string {
+	host, port, err := net.SplitHostPort(bound)
+	if err != nil {
+		return bound
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		return net.JoinHostPort("127.0.0.1", port)
+	}
+	return bound
+}
+
+func launchBrowser(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	case "darwin":
+		cmd = exec.Command("open", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+	_ = cmd.Start()
 }
 
 func runTest(args []string, stdout, stderr io.Writer) int {
@@ -395,7 +457,6 @@ func runBench(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	// Benchmark filter engine
 	domains := []string{"ads.doubleclick.net", "github.com", "metrics.tiktok.com", "shield.local", "google-analytics.com"}
 	fStart := time.Now()
 	for i := 0; i < *iters; i++ {
@@ -404,7 +465,6 @@ func runBench(args []string, stdout, stderr io.Writer) int {
 	fDur := time.Since(fStart)
 	fOps := float64(*iters) / fDur.Seconds()
 
-	// Benchmark DNS cache
 	q := dnsmsg.NewQuery(42, "example.com", dnsmsg.TypeA)
 	resp := dnsmsg.NewResponse(q, dnsmsg.RCodeNoError)
 	resp.AddA("example.com", 300, net.ParseIP("93.184.216.34"))
@@ -458,6 +518,7 @@ Usage:
 Commands:
   init [dir]          Create starter shielddns.json and custom-blocklist.txt
   run                 Start UDP/TCP DNS server, DoH server, Web Dashboard & /metrics
+  desktop             Auto-init, start DNS/HTTP server, and launch Web Dashboard UI
   test <domain>       Trace filter rules, rewrites, services & DGA/tunneling score
   check               Validate configuration and blocklists
   bench               Run local filter & cache throughput benchmark
@@ -468,6 +529,7 @@ Commands:
 Examples:
   shielddns init
   shielddns run --dns 127.0.0.1:5353 --http 127.0.0.1:3080
+  shielddns desktop --dns 127.0.0.1:53 --set-system-dns
   shielddns test ads.doubleclick.net
   shielddns bench --iterations 200000
 `)
