@@ -1,6 +1,19 @@
 # Changelog
 
-## [Unreleased]
+## [3.0.0] - 2026-12-23
+
+### Added
+- **Unified 7-Theme Animated Dashboard** across Windows/Linux/macOS Go server and Android app: Midnight, Ocean, Forest, Sunset, Violet, Slate Light, and Sand Light, with stacked mobile hero (`<=640px`), SVG queries-over-time area chart, resolution donut, top blocked bars, circular pause countdown ring, and `prefers-reduced-motion` support.
+- **38 Service Blockers across 8 Categories** (Social, Video & Music, Messaging, Gaming, Shopping, AI, Adult & Gambling, Privacy Bypass) with instant per-service, per-category, and bulk unblock controls, preserving backward compatibility with legacy service IDs.
+- **10 Curated Default Blocklists** plus custom URL subscriptions and offline fallback domain rules.
+- **Android On-Device DNS-Filtering VPN (`VpnService`)**: real IPv4/IPv6 `UDP/53` TUN packet parser/framer (`DnsCodec`), local enforcement of blocklists, 38 services, custom block/allow rules, per-device limits/schedules, SafeSearch CNAME rewrites, pause timer, local LRU cache, encrypted DoH & protected UDP upstream forwarding, `addDisallowedApplication` per-app bypass, and persisted query log/counters/settings.
+- **Expanded Go REST API & Windows System DNS Manager**: `/api/blocklists`, `/api/devices`, `/api/apps`, `/api/upstreams`, `/api/upstreams/bench`, `/api/settings`, `/api/system/dns`, `/blocked`, `shielddns desktop` command, and `--set-system-dns` with automatic adapter DNS restore-on-exit.
+
+### Fixed
+- Fixed mobile hero layout at `<=640px` so status, shield emblem, tags, and action buttons stack cleanly in a single column without clipping or horizontal overflow.
+- Fixed default CLI binary version reporting (`3.0.0`) when built without explicit `-ldflags`, while preserving `-ldflags "-X main.version=..."` overrides.
+
+## [2.0.0] - 2026-12-18
 
 ### Fixed
 - Ad blocking barely worked out of the box: the default config had no remote

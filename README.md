@@ -11,9 +11,9 @@
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android-lightgrey)](#download)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**424,662 block rules out of the box** · **Auto-updating rules & app** · **Android app included** · **No account, no cloud, no telemetry**
+**10 curated blocklists (680,000+ domains)** · **Unified 7-theme animated UI** · **38 service blockers** · **Android DNS-filtering VPN included** · **No account, no cloud, no telemetry**
 
-[Download v2.0.0](#download) · [Quick Start](#quick-start) · [Android App](#android-app) · [Whole-Home Setup](#whole-home-setup-lan--router) · [FAQ](#faq)
+[Download v3.0.0](#download) · [Quick Start](#quick-start) · [Android App](#android-app) · [Whole-Home Setup](#whole-home-setup-lan--router) · [FAQ](#faq)
 
 </div>
 
@@ -23,73 +23,79 @@
 
 Most ad blockers only protect one browser. ShieldDNS protects **every device on your network** — phones, TVs, consoles, IoT gadgets — by refusing to resolve the domains that serve ads, trackers and malware in the first place.
 
-It ships with three large, maintained blocklists enabled by default (**StevenBlack Hosts + AdGuard DNS Filter + oisd Big**), so it blocks properly from the first minute — no manual list hunting, no empty starter config. Rules refresh automatically every 12 hours, and the app itself checks for new releases.
+v3.0.0 ships with **10 curated blocklists** (including **StevenBlack Hosts, AdGuard DNS Filter, oisd Big, Phishing Army, NoCoin, SmartTV IoT, and URLhaus**), **38 one-switch service blockers across 8 categories**, and the **same unified 7-theme animated dashboard** across Windows/Linux/macOS and Android. Rules refresh automatically every 12 hours, and the app checks for new releases.
 
 Everything runs locally on your own hardware. Your DNS queries are never sent to a ShieldDNS cloud, because there isn't one.
 
 ## Features
 
 ### 🚫 Blocking that actually works out of the box
-- **424,662 rules loaded by default** (verified live: `doubleclick.net`, `ads.doubleclick.net`, `googlesyndication.com` and `pagead2.googlesyndication.com` all return `0.0.0.0`, including `AAAA` queries)
-- Three maintained feeds: **StevenBlack Hosts**, **AdGuard DNS Filter**, **oisd Big**
+- **10 curated blocklists + offline starter rules** (`doubleclick.net`, `ads.doubleclick.net`, `googlesyndication.com` and `pagead2.googlesyndication.com` all return `0.0.0.0`, including `AAAA` queries)
+- Maintained feeds including **StevenBlack Hosts**, **AdGuard DNS Filter**, **oisd Big**, **Phishing Army**, **NoCoin**, **SmartTV**, and **URLhaus**, plus custom URL subscriptions
 - **Rules auto-update every 12 hours** (`blocklistUpdateHours`), downloaded in parallel at startup; a failed feed warns and falls back to its cached copy instead of breaking everything
 - Adblock (`||domain^`, `@@||allow^`, `$important`), Hosts (`0.0.0.0 domain`) and wildcard (`*.domain`) list formats, plus your own local `custom-blocklist.txt`
 - **DoH-bypass guard** — the `use-application-dns.net` canary returns `NXDOMAIN` and known third-party DoH provider domains are blocked, so browsers and Android Private DNS can't silently route around ShieldDNS
 
+### 🎨 Unified 7-theme animated dashboard (Desktop & Android)
+- Identical responsive interface across Windows, Linux, macOS, and Android with **7 instant themes**: **Midnight, Ocean, Forest, Sunset, Violet, Slate Light, and Sand Light**
+- Live animated counters, SVG queries-over-time area chart, resolution breakdown donut, top blocked domains bar chart, and circular pause countdown timer (with `prefers-reduced-motion` support)
+- **38 individual service blockers** grouped across **8 categories** (Social, Video & Music, Messaging, Gaming, Shopping, AI, Adult & Gambling, Privacy Bypass)
+
 ### 🔄 Auto-updating app
 - Checks GitHub Releases on startup and tells you when a new version is available
-- `shielddns update` command on desktop; the Android app checks on launch and offers the new APK
+- `shielddns update` command on desktop; the Android app checks for updates with one-tap APK download
 - Rules update themselves on every platform — set it up once and forget it
 
-### 📱 Android app
-- One-tap **START / STOP** protection, no root required
-- DNS-only `VpnService`: points your phone at ad-blocking DNS (AdGuard `94.140.14.14` by default, or your own ShieldDNS machine's LAN IP) — **no traffic tunnel**, near-zero battery use
-- Live rules counter, refreshed automatically every 12 hours
-- Built-in update check with one-tap APK download
+### 📱 Android app (On-device DNS-filtering VPN)
+- One-tap **Start / Stop VPN Protection**, no root required
+- Real on-device `VpnService` + RFC-1035 packet engine: intercepts only DNS (`UDP/53`) via a local virtual resolver (`10.111.222.2` / `fd00:111:222::2`) without tunneling bulk app traffic
+- Enforces all 10 blocklists, 38 service blockers, custom block/allow rules, per-device limits/schedules, SafeSearch CNAME rewrites, pause timer, local RAM LRU cache, and encrypted DoH or protected UDP upstreams directly on the phone
+- Per-app split-tunnel bypass via `VpnService.Builder.addDisallowedApplication`, persisted real query log, and persisted counters/settings
 
 ### 🖥️ Cross-platform, single binary
 - **Windows, Linux and macOS** (amd64 + arm64), plus the Android APK
 - Pure Go, **zero external dependencies** — one file, nothing to install alongside it
-- Easy installers: one-line shell script, PowerShell script, or double-click `run-shielddns.bat` on Windows
+- Optional Windows network adapter DNS integration (`--set-system-dns` / dashboard button, guarded for Administrator privileges with automatic restore-on-exit)
+- Easy installers: one-line shell script, PowerShell script, `shielddns desktop`, or double-click `run-shielddns.bat` on Windows
 
 ### 🔒 Security & privacy shields
 - **CNAME cloaking uncloaker** — catches first-party tracker aliases (e.g. `metrics.shop.com → tracker.doubleclick.net`)
 - **DNS rebinding guard** — refuses public domains resolving to loopback / private / CGNAT / link-local addresses, with exemptions for your homelab
 - **DGA & DNS-tunneling detector** — entropy-based heuristic (`off` / `alert` / `block`) for malware domains and data-exfiltration tunnels
 - Per-client rate limiting, optional webhook threat alerts
-- Per-client CIDR profiles, SafeSearch enforcement, one-click service blocker (12 categories), bedtime/focus schedules
+- Per-device profiles (`Off`, `Standard`, `Strict`, `Kids`), daily query limits, bedtime schedules, SafeSearch enforcement (Google, Bing, DuckDuckGo, YouTube Strict/Moderate), and 38 one-click service blockers
 - Wildcard local DNS rewrites (`*.home.lab → 192.168.1.10`) for split-horizon homelab DNS
 
 ### ⚡ Performance & observability
-- Multi-protocol upstreams: **DoH, DoT, TCP, UDP** with `fastest` racing, `failover` or `round-robin` routing
+- Multi-protocol upstreams: **DoH, DoT, TCP, UDP** with `fastest` racing, `failover`, `round-robin`, automatic fallback, and live latency benchmark
 - LRU cache with optimistic serve-stale — sub-millisecond cache hits
-- Embedded real-time web dashboard + REST API, live query log with one-click Block/Allow
+- Embedded real-time web dashboard + REST API, live query log with search/status/type filters and one-click Block/Allow
 - Native Prometheus `/metrics` endpoint, ready for Grafana
-- CLI diagnostics: `shielddns test <domain>`, `shielddns check`, `shielddns bench`
+- CLI diagnostics: `shielddns test <domain>`, `shielddns check`, `shielddns bench`, `shielddns desktop`
 
 ## Download
 
-Latest release: **[v2.0.0](https://github.com/ruhul-amin-xxl/shielddns/releases/tag/v2.0.0)** · [All releases](https://github.com/ruhul-amin-xxl/shielddns/releases)
+Latest release: **[v3.0.0](https://github.com/ruhul-amin-xxl/shielddns/releases/tag/v3.0.0)** · [All releases](https://github.com/ruhul-amin-xxl/shielddns/releases)
 
 | Platform | Download | Notes |
 | :--- | :--- | :--- |
-| 📱 **Android** | [shielddns-android.apk](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v2.0.0/shielddns-android.apk) (7.63 MB) | One-tap protection, no root |
-| 🪟 **Windows** (64-bit) | [shielddns-v2.0.0-windows-amd64.exe](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v2.0.0/shielddns-v2.0.0-windows-amd64.exe) (4.8 MB) | Most PCs |
-| 🪟 **Windows** (ARM) | [shielddns-v2.0.0-windows-arm64.exe](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v2.0.0/shielddns-v2.0.0-windows-arm64.exe) (4.38 MB) | Snapdragon / ARM laptops |
-| 🐧 **Linux** (64-bit) | [shielddns-v2.0.0-linux-amd64](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v2.0.0/shielddns-v2.0.0-linux-amd64) (4.69 MB) | Desktops, servers, VPS |
-| 🐧 **Linux** (ARM64) | [shielddns-v2.0.0-linux-arm64](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v2.0.0/shielddns-v2.0.0-linux-arm64) (4.34 MB) | Raspberry Pi 4/5, ARM boards |
-| 🍎 **macOS** (Apple Silicon) | [shielddns-v2.0.0-darwin-arm64](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v2.0.0/shielddns-v2.0.0-darwin-arm64) (4.36 MB) | M1/M2/M3/M4 Macs |
-| 🍎 **macOS** (Intel) | [shielddns-v2.0.0-darwin-amd64](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v2.0.0/shielddns-v2.0.0-darwin-amd64) (4.63 MB) | Intel Macs |
-| ⚙️ **Installers** | [install.sh](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v2.0.0/install.sh) · [install.ps1](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v2.0.0/install.ps1) · [run-shielddns.bat](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v2.0.0/run-shielddns.bat) | One-line / double-click setup |
-| 🔐 **Checksums** | [checksums.txt](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v2.0.0/checksums.txt) | SHA-256 for every asset |
+| 📱 **Android** | [shielddns-android.apk](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v3.0.0/shielddns-android.apk) | On-device DNS VPN + unified 7-theme UI, no root |
+| 🪟 **Windows** (64-bit) | [shielddns-v3.0.0-windows-amd64.exe](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v3.0.0/shielddns-v3.0.0-windows-amd64.exe) | Most PCs |
+| 🪟 **Windows** (ARM) | [shielddns-v3.0.0-windows-arm64.exe](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v3.0.0/shielddns-v3.0.0-windows-arm64.exe) | Snapdragon / ARM laptops |
+| 🐧 **Linux** (64-bit) | [shielddns-v3.0.0-linux-amd64](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v3.0.0/shielddns-v3.0.0-linux-amd64) | Desktops, servers, VPS |
+| 🐧 **Linux** (ARM64) | [shielddns-v3.0.0-linux-arm64](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v3.0.0/shielddns-v3.0.0-linux-arm64) | Raspberry Pi 4/5, ARM boards |
+| 🍎 **macOS** (Apple Silicon) | [shielddns-v3.0.0-darwin-arm64](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v3.0.0/shielddns-v3.0.0-darwin-arm64) | M1/M2/M3/M4 Macs |
+| 🍎 **macOS** (Intel) | [shielddns-v3.0.0-darwin-amd64](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v3.0.0/shielddns-v3.0.0-darwin-amd64) | Intel Macs |
+| ⚙️ **Installers** | [install.sh](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v3.0.0/install.sh) · [install.ps1](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v3.0.0/install.ps1) · [run-shielddns.bat](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v3.0.0/run-shielddns.bat) | One-line / double-click setup |
+| 🔐 **Checksums** | [checksums.txt](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v3.0.0/checksums.txt) | SHA-256 for every asset |
 
 ## Quick Start
 
 ### 🪟 Windows — easiest
-1. Download [`shielddns-v2.0.0-windows-amd64.exe`](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v2.0.0/shielddns-v2.0.0-windows-amd64.exe) and [`run-shielddns.bat`](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v2.0.0/run-shielddns.bat) into the same folder.
+1. Download [`shielddns-v3.0.0-windows-amd64.exe`](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v3.0.0/shielddns-v3.0.0-windows-amd64.exe) (rename to `shielddns.exe` or download `shielddns-windows-amd64.exe`) and [`run-shielddns.bat`](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v3.0.0/run-shielddns.bat) into the same folder.
 2. Double-click **`run-shielddns.bat`**. Windows SmartScreen may warn about an unsigned app — choose **More info → Run anyway**.
-3. ShieldDNS downloads its blocklists (first run takes a few seconds), then serves DNS on `127.0.0.1:5353` with a dashboard at **http://127.0.0.1:3080/**.
-4. Point this PC at it: **Settings → Network & Internet → your adapter → DNS server assignment → Manual** → IPv4 DNS `127.0.0.1`. (For whole-home blocking, see [LAN setup](#whole-home-setup-lan--router) instead.)
+3. ShieldDNS downloads its blocklists (first run takes a few seconds), then serves DNS on `127.0.0.1:5353` with the unified 7-theme dashboard at **http://127.0.0.1:3080/**.
+4. Point this PC at it (either via **Upstream DNS → Apply System DNS** when running as Admin on port 53, or manually in **Settings → Network & Internet → your adapter → DNS server assignment → Manual** → IPv4 DNS `127.0.0.1`).
 
 Or with PowerShell:
 ```powershell
@@ -104,7 +110,7 @@ shielddns run
 Then open **http://127.0.0.1:3080/** for the dashboard. Prefer manual? Download the binary for your platform from the [table above](#download), `chmod +x` it, and run it.
 
 ### 📱 Android
-See [Android App](#android-app) below — install the APK, tap START, done.
+See [Android App](#android-app) below — install the APK, tap **Start VPN Protection**, done.
 
 ### 🐳 Docker
 ```bash
@@ -122,12 +128,13 @@ Requires Go 1.22+. Zero external dependencies — nothing else to fetch.
 
 ### First-run commands
 ```bash
-shielddns init     # create shielddns.json + custom-blocklist.txt
-shielddns check    # validate config and loaded rules
-shielddns run      # DNS on 127.0.0.1:5353, dashboard + DoH + /metrics on 127.0.0.1:3080
+shielddns init      # create shielddns.json + custom-blocklist.txt
+shielddns check     # validate config and loaded rules
+shielddns run       # DNS on 127.0.0.1:5353, dashboard + DoH + /metrics on 127.0.0.1:3080
+shielddns desktop   # auto-init config and open the unified web dashboard
 shielddns test ads.doubleclick.net   # offline rule/threat trace for a domain
-shielddns update   # check for a newer ShieldDNS release
-shielddns version  # print version
+shielddns update    # check for a newer ShieldDNS release
+shielddns version   # print version (3.0.0)
 ```
 
 **Verify it's blocking:**
@@ -138,11 +145,11 @@ dig @127.0.0.1 -p 5353 github.com        # → real IP  (allowed)
 
 ## Android App
 
-1. Download [`shielddns-android.apk`](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v2.0.0/shielddns-android.apk) and install it (allow "install from this source" when Android asks — the APK is distributed outside the Play Store).
-2. Open ShieldDNS and tap **START PROTECTION**.
-3. Allow the Android VPN prompt. This is a **DNS-only** VPN: it only redirects DNS lookups to ad-blocking resolvers — your traffic is **not** tunnelled through any server, and battery impact is near zero.
-4. By default the phone uses AdGuard DNS (`94.140.14.14`). If you run ShieldDNS on a PC/server at home, enter that machine's LAN IP in the app instead to use your own rules, dashboard and stats.
-5. Tap **STOP** anytime to turn protection off.
+1. Download [`shielddns-android.apk`](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v3.0.0/shielddns-android.apk) and install it (allow "install from this source" when Android asks — the APK is distributed outside the Play Store).
+2. Open ShieldDNS and tap **Start VPN Protection** in the Overview hero card.
+3. Allow the Android VPN prompt. This is a **DNS-only** VPN: it intercepts DNS lookups on virtual resolver `10.111.222.2` (`UDP/53`), filters them locally against your blocklists, 38 service blockers, custom rules, and SafeSearch settings, and forwards allowed queries over encrypted DoH or protected UDP — bulk app traffic is **not** tunnelled through any external server.
+4. Customize all 7 themes, query logs, blocklists, 38 services, per-app split-tunnel bypass (`addDisallowedApplication`), pause timer, and DoH/UDP resolvers directly in the app.
+5. Tap **Stop VPN** anytime (in the app or from the persistent foreground notification) to turn protection off.
 
 The app shows the live block-rule count, refreshes rules automatically every 12 hours, and checks for app updates on launch.
 
@@ -238,7 +245,7 @@ Yes — edit `custom-blocklist.txt` (Hosts or Adblock syntax), use the dashboard
 It is a DNS-only VPN profile: Android requires the VPN API to intercept DNS, but ShieldDNS does not route, inspect or tunnel your actual traffic, and there is no ShieldDNS server involved. Turn it off anytime with STOP, or remove it in Android's VPN settings.
 
 **Windows says "Windows protected your PC". Is it a virus?**
-That's SmartScreen reacting to an unsigned binary from a small open-source project, not a detection. Verify the download against [`checksums.txt`](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v2.0.0/checksums.txt), review the source here, or build it yourself from source — then choose **More info → Run anyway** if you're satisfied.
+That's SmartScreen reacting to an unsigned binary from a small open-source project, not a detection. Verify the download against [`checksums.txt`](https://github.com/ruhul-amin-xxl/shielddns/releases/download/v3.0.0/checksums.txt), review the source here, or build it yourself from source — then choose **More info → Run anyway** if you're satisfied.
 
 ## Architecture
 
