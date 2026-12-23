@@ -46,6 +46,24 @@ type Engine struct {
 	bgWG            sync.WaitGroup
 }
 
+func effectiveUpstreams(cfg *config.Config) []string {
+	out := append([]string(nil), cfg.Upstreams...)
+	if cfg.FallbackEnabled && strings.TrimSpace(cfg.FallbackUpstream) != "" {
+		fb := strings.TrimSpace(cfg.FallbackUpstream)
+		exists := false
+		for _, u := range out {
+			if strings.EqualFold(strings.TrimSpace(u), fb) {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			out = append(out, fb)
+		}
+	}
+	return out
+}
+
 // New builds a complete ShieldDNS Engine from cfg.
 func New(cfg *config.Config) (*Engine, error) {
 	cfgCopy := cfg.Clone()
@@ -53,13 +71,15 @@ func New(cfg *config.Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	st := analytics.NewStore(cfgCopy.QueryLogSize)
+	st.SetLoggingEnabled(!cfgCopy.DisableQueryLog)
 	return &Engine{
 		cfg:       cfgCopy,
 		filter:    flt,
 		cache:     cache.New(cfgCopy.Cache),
-		resolver:  upstream.New(cfgCopy.Upstreams, cfgCopy.UpstreamStrategy, time.Duration(cfgCopy.UpstreamTimeout)*time.Millisecond),
+		resolver:  upstream.New(effectiveUpstreams(cfgCopy), cfgCopy.UpstreamStrategy, time.Duration(cfgCopy.UpstreamTimeout)*time.Millisecond),
 		limiter:   security.NewRateLimiter(cfgCopy.Security.RateLimitQPS),
-		analytics: analytics.NewStore(cfgCopy.QueryLogSize),
+		analytics: st,
 	}, nil
 }
 
@@ -99,9 +119,8 @@ func (e *Engine) MutateConfig(ctx context.Context, fn func(c *config.Config) err
 	if err := next.Validate(); err != nil {
 		return err
 	}
-	if err := e.filter.Reload(ctx, next, false); err != nil {
-		return err
-	}
+	// Reload warning (e.g. an unreachable remote list while offline) should not discard valid config mutations.
+	_ = e.filter.Reload(ctx, next, false)
 	if persist {
 		if err := next.Save(); err != nil {
 			_ = e.filter.Reload(ctx, e.cfg, false)
@@ -109,9 +128,11 @@ func (e *Engine) MutateConfig(ctx context.Context, fn func(c *config.Config) err
 		}
 	}
 	e.cfg = next
-	e.resolver = upstream.New(next.Upstreams, next.UpstreamStrategy, time.Duration(next.UpstreamTimeout)*time.Millisecond)
+	e.resolver = upstream.New(effectiveUpstreams(next), next.UpstreamStrategy, time.Duration(next.UpstreamTimeout)*time.Millisecond)
 	e.limiter = security.NewRateLimiter(next.Security.RateLimitQPS)
+	e.cache.UpdateConfig(next.Cache)
 	e.cache.Flush()
+	e.analytics.SetLoggingEnabled(!next.DisableQueryLog)
 	return nil
 }
 
@@ -211,6 +232,7 @@ func (e *Engine) HandleDNSWire(ctx context.Context, raw []byte, clientIP, protoc
 	e.mu.RLock()
 	secCfg := e.cfg.Security
 	blockMode := e.cfg.BlockMode
+	disableIPv6 := e.cfg.DisableIPv6
 	res := e.resolver
 	lim := e.limiter
 	e.mu.RUnlock()
@@ -223,9 +245,10 @@ func (e *Engine) HandleDNSWire(ctx context.Context, raw []byte, clientIP, protoc
 		QType:     qtypeName,
 	}
 
-	// 1. Per-client token-bucket rate limiter
+	// 1. Per-client token-bucket rate limiter & daily query limit
 	clientQPS := 0
-	if profile := e.filter.MatchClient(clientIP); profile != nil && profile.RateLimitQPS > 0 {
+	profile := e.filter.MatchClient(clientIP)
+	if profile != nil && profile.RateLimitQPS > 0 {
 		clientQPS = profile.RateLimitQPS
 	}
 	if !lim.Allow(clientIP, clientQPS) {
@@ -234,6 +257,32 @@ func (e *Engine) HandleDNSWire(ctx context.Context, raw []byte, clientIP, protoc
 		ev.RCode = dnsmsg.RCodeName(dnsmsg.RCodeRefused)
 		ev.Status = analytics.StatusRateLimited
 		ev.Reason = "rate-limit-exceeded"
+		ev.LatencyMs = msSince(start)
+		e.analytics.Record(*ev)
+		return wire, ev
+	}
+	if profile != nil && profile.DailyLimit > 0 && !profile.BypassBlocking && !strings.EqualFold(profile.Profile, "Off") && e.filter.PausedUntil().IsZero() {
+		qToday, _ := e.analytics.ClientStats(clientIP)
+		if int(qToday) >= profile.DailyLimit {
+			wire, answers, rcode := buildBlockResponse(req, blockMode)
+			ev.RCode = dnsmsg.RCodeName(rcode)
+			ev.Status = analytics.StatusBlocked
+			ev.Reason = "device-daily-limit"
+			ev.Rule = fmt.Sprintf("limit:%d", profile.DailyLimit)
+			ev.Answers = answers
+			ev.LatencyMs = msSince(start)
+			e.analytics.Record(*ev)
+			return wire, ev
+		}
+	}
+
+	// 1b. IPv6 (AAAA) disable option — returns RFC 4074 empty NOERROR (NODATA)
+	if disableIPv6 && q.Type == dnsmsg.TypeAAAA {
+		resp := dnsmsg.NewResponse(req, dnsmsg.RCodeNoError)
+		wire, _ := resp.Pack()
+		ev.RCode = dnsmsg.RCodeName(dnsmsg.RCodeNoError)
+		ev.Status = analytics.StatusAllowed
+		ev.Reason = "ipv6-disabled"
 		ev.LatencyMs = msSince(start)
 		e.analytics.Record(*ev)
 		return wire, ev
@@ -586,6 +635,19 @@ func buildBlockResponse(req *dnsmsg.Message, mode string) ([]byte, []string, uin
 		resp := dnsmsg.NewResponse(req, dnsmsg.RCodeRefused)
 		wire, _ := resp.Pack()
 		return wire, nil, dnsmsg.RCodeRefused
+	case "block-page":
+		resp := dnsmsg.NewResponse(req, dnsmsg.RCodeNoError)
+		var answers []string
+		switch q.Type {
+		case dnsmsg.TypeA:
+			resp.AddA(q.Name, 30, net.IPv4(127, 0, 0, 1))
+			answers = []string{"127.0.0.1"}
+		case dnsmsg.TypeAAAA:
+			resp.AddAAAA(q.Name, 30, net.IPv6loopback)
+			answers = []string{"::1"}
+		}
+		wire, _ := resp.Pack()
+		return wire, answers, dnsmsg.RCodeNoError
 	default: // null-ip (0.0.0.0 / ::)
 		resp := dnsmsg.NewResponse(req, dnsmsg.RCodeNoError)
 		var answers []string
